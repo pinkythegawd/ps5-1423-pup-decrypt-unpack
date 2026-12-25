@@ -10,9 +10,9 @@
 **By KernelKatio88 & team**
 ([KernelKatio88](https://github.com/Kernelkatio88) · skydoy · OVERDRIVE)
 
-A single payload for PlayStation 5 firmware **14.22** that **decrypts a PUP and
-unpacks it directly in the same process** – no separate PC tool, no keys in the
-payload.
+A single payload for PlayStation 5 firmware **14.22** that **decrypts a PUP,
+unpacks it and decrypts the embedded SELF files directly in the same process**
+– no separate PC tool, no keys in the payload.
 
 1. **Decrypt** – like
    [zecoxao/ps5-pup-decrypt](https://github.com/zecoxao/ps5-pup-decrypt):
@@ -22,10 +22,17 @@ payload.
    [zecoxao/ps5-pup-unpacker](https://github.com/zecoxao/ps5-pup-unpacker):
    zlib segments, block tables and ID-based filenames. Own streaming inflate
    (`inflate.h`, RFC 1950/1951), because the SDK does not export zlib.
+3. **SELF decrypt** – the extracted firmware files are SELF files (ELF structure
+   in plaintext, segment data AES-encrypted with hardware-bound keys). The
+   payload maps every SELF segment through the **kernel self-pager** (`pagertab`
+   swap, same method as idlesauce/ps5-self-pager, EchoStretch/ps5-app-dumper and
+   ps5-payload-dev/ftpsrv) and writes the plaintext ELF next to it as
+   `<file>.elf`. The keys never leave the security processor.
 
 ## Contents
 
 - [On-console flow](#on-console-flow)
+- [SELF decryption](#self-decryption)
 - [Preparation](#preparation)
 - [Build & send](#build--send)
 - [Output on the USB stick](#output-on-the-usb-stick)
@@ -61,11 +68,53 @@ Downloads: **[Releases](https://github.com/skydoy/ps5-1422-pup-decrypt-unpack/re
   - ID → filename as in `PUP.cpp` (`eula.xml`, `kernel.bin`, `titania.bls`,
     `/dev/ssd0.system_b`, …), `unknown/<ID>.img`,
     `tables/<ID>_for_<ownerID>.img`
+  - after each extracted file: if it starts with the SELF magic (`0xEEF51454`
+    PS5 / `0x1D3D154F` PS4), decrypt it (see [SELF decryption](#self-decryption))
 - Privileges: the payload raises its own `ucred` authid/caps
   (`kernel_set_ucred_authid` / `kernel_set_ucred_caps`) until `/dev/pup_update0`
   opens (candidates see the code; on an etaHEN test console
   `0x4801000000000013` worked). An additionally running kstuff-ng does not
   hurt.
+
+## SELF decryption
+
+After the PUP layer, the individual files (`kernel.bin`, `updatemode.self`,
+`*_sec_ldr_*.bin`, …) are **SELF** (Signed ELF): ELF header and program headers
+are plaintext, but the segment data is AES-encrypted with keys held by the
+console's security processor. They cannot be decrypted on a PC without those
+keys – but the console's kernel can do it for us:
+
+1. In the kernel's `pagertab` array, `pagertab[2]` (`OBJT_VNODE`) normally
+   points to `vnodepagerops`. For the duration of one `mmap()` call it is
+   swapped to `selfpagerops` (`pagertab[7]`). This is the mechanism of
+   [idlesauce/ps5-self-pager](https://github.com/idlesauce/ps5-self-pager)
+   (also used by [EchoStretch/ps5-app-dumper](https://github.com/EchoStretch/ps5-app-dumper)
+   and [ps5-payload-dev/ftpsrv](https://github.com/ps5-payload-dev/ftpsrv)).
+2. Each SELF segment is mapped with `mmap()` – the offset carries the segment
+   index in the upper 32 bits and (for FW ≥ 9.00) the superpage part of the
+   aligned virtual address in the lower 32 bits (`MAP_PRIVATE | MAP_ALIGNED(p_align)`).
+3. `mlock()` forces the page faults; on each fault the kernel's self-pager
+   decrypts the page with the hardware-bound key.
+4. The plaintext segments are assembled into a normal ELF (plus the
+   `PT_SCE_VERSION` segment from the end of the file) and written as
+   `<original file>.elf`.
+
+The pager table address is firmware-specific (`KERNEL_ADDRESS_DATA_BASE + offset`):
+
+| Firmware | Offset | Verification |
+|---|---|---|
+| 13.60 | `0xE03910` | verified in the 13.60 kernel dump: `pagertab` @ `0xffffffff81cd3910`, `DATA_BASE` = `0xffffffff80ed0000`; `[5] == [8]`, `[7] = selfpagerops` |
+| 14.00, 14.10, 14.20, **14.22**, 14.23 | `0xE13E00` | derived from the 14.22 kernel dump: `pagertab` @ `0xffffffff81d03e00`, `DATA_BASE` = `0xffffffff80ef0000`; identical to the table in `ps5-payload-dev/ftpsrv` |
+| other firmwares | see `g_self_pager_tabs[]` in `self_decrypt.h` (from ftpsrv / ps5-app-dumper) |
+
+Notes:
+- The SELF file is copied to `/data/pup1422_self_tmp.self` first, because the USB
+  file system (exFAT/FAT32) usually does not support `mmap()`; the temporary file
+  is removed afterwards.
+- The original encrypted file stays untouched; only `<file>.elf` is added.
+
+Full analysis (all layers, what is still encrypted, tools and references):
+[`SELF_DECRYPTION.md`](SELF_DECRYPTION.md).
 
 ## Preparation
 
@@ -103,7 +152,8 @@ shown above or pass them on the command line (`make test PS5_HOST=192.168.0.21`)
 /mnt/usb0/PS5UPDATE2.PUP.dec            # only for a recovery PUP
 /mnt/usb0/pup_extracted/PS5UPDATE1.PUP/ # extracted individual files
   ├── 1_eula.xml
-  ├── 5_kernel.bin
+  ├── 5_kernel.bin                      # SELF (encrypted segments, original)
+  ├── 5_kernel.bin.elf                  # SELF decrypted -> normal ELF (new)
   ├── 11_titania.bls
   ├── tables/…_for_….img
   ├── dev/515_ssd0.system_b
@@ -128,6 +178,8 @@ All paths and flags are `#ifndef`-guarded and can be overridden at build time:
 | `PUP_DEVICE` | `/dev/pup_update0` | decryption oracle device |
 | `DEC_DIR` | `/mnt/usb0` | location of the `.dec` intermediate file |
 | `KEEP_DEC` | `1` | `0` = delete the `.dec` after successful extraction |
+| `DECRYPT_SELF` | `1` | `1` = decrypt extracted SELF files via the kernel self-pager to `<file>.elf`, `0` = off |
+| `SELF_TMP_PATH` | `/data/pup1422_self_tmp.self` | temporary copy on internal storage (needed because USB file systems usually do not support `mmap()`) |
 
 Example:
 
@@ -141,7 +193,7 @@ The prebuilt ELF in this repository is:
 
 ```
 pup1422_decrypt_unpack.elf
-SHA-256  D8EEC2E2A0E1BFD4263F11B29A8379C5A77C050F525F14FC4DFDC86013EAB3F4
+SHA-256  2D48E682A2EAF3C9A236EE66C9454F8D82A89045F563B860824650E6D5F93F8A
 ```
 
 `SHA256SUMS.txt` lists the checksums of the release files. Verify a download
@@ -165,7 +217,9 @@ build instructions above are checked continuously.
 | `Invalid BLS entry count` / `Unknown BLS entry name` | The PUP is not a PS5 system update (for example a game patch or a network PUP). Only `PS5UPDATE1.PUP` / `PS5UPDATE2.PUP` (and `PROSPEROUPDATE*` aliases) are supported. |
 | `Failed to extract … (continuing)` | A single segment failed while the rest was still extracted. Check free space on the USB stick and the lines directly above the message. |
 | `ssd0.system_b`, `ssd0.system_ex_b` or `wlanbt.bin` not decrypted | Installed firmware is newer than the PUP or in a different major version (see [Limitations](#limitations)). |
-| Some extracted files look encrypted (high entropy) | Expected: individual SELF segments stay hardware-bound AES-encrypted after the PUP layer. |
+| Some extracted files look encrypted (high entropy) | They are SELF files. If `<name>.elf` exists next to them, the plaintext ELF is there. If not, see the `SELF` lines in the log. |
+| `SELF: Firmware 0x…. kennt keinen Pager-Tabellen-Offset` | This firmware is not in `g_self_pager_tabs[]` in `self_decrypt.h` – SELF decryption is skipped (PUP extraction still works). |
+| `SELF-Entschlüsselung fehlgeschlagen: <datei> (Schlüssel … nicht verfügbar?)` | The console could not decrypt this SELF (keys of another firmware family, or the file is not a SELF for this console). The PUP layer itself is not affected. |
 | `PS5UPDATE1.PUP.dec` is still on the stick | Default `KEEP_DEC 1`. Build with `make CFLAGS="-Wall -Werror -g -DKEEP_DEC=0"` to delete it after a successful extraction. |
 | Network PUP rejected | `file_header.flags & 1` marks network PUPs; they are not supported. Use a recovery/full PUP. |
 | Nothing in the log | Check both `/mnt/usb0/pup1422.log` and `/data/pup1422.log`; the same lines also go to `klog`. |
@@ -197,8 +251,18 @@ Palette: cyan `#21d9f3`, pink `#ff2d91`, background `#070b16`, text `#eaf3ff`.
 - `ssd0.system_b`, `ssd0.system_ex_b`, `wlanbt.bin` are only decrypted if the
   **installed** firmware is ≤ the target PUP and in the same major version
   (e.g. 14.20 → 14.22 is fine, 13.60 → 14.22 is not).
-- After the PUP layer, individual SELF segments remain hardware-bound
-  AES-encrypted (entropy ≈ 7.99 bit/byte) – this is not a bug.
+- SELF files (`kernel.bin`, `updatemode.self`, `*_sec_ldr_*.bin`, …) are
+  decrypted on the console via the kernel self-pager (`<file>.elf`). The keys
+  stay in the security processor and cannot be extracted; therefore SELF
+  decryption only works on a console of the matching firmware family. The
+  pagertab offsets are known for 1.00–14.23 (13.60 and 14.22 verified here);
+  for newer firmwares (e.g. 14.40/14.42) the offset is not known yet.
+- SELF decryption needs kernel R/W to work (the payload gets it from the ELF
+  loader / etaHEN); the payload's `ucred` rights are raised inside the process.
+- Not every file inside the PUP is a SELF: PFS images (`ssd0.system_b`,
+  `ssd0.system_ex_b`, …) and firmware blobs for the co-processors
+  (`titania.bls`, `eap_kbl.bin`, `emc_salina_*.bls`, …) use their own formats
+  and keys.
 - Network PUPs (`file_header.flags & 1`) are rejected.
 - For 14.22 you need an initial entry point (WebKit exploit → ELF loader on TCP
   9021 or etaHEN); the payload then requests the privileges itself.
@@ -214,7 +278,13 @@ Palette: cyan `#21d9f3`, pink `#ff2d91`, background `#070b16`, text `#eaf3ff`.
   and [ps5-pup-unpacker](https://github.com/zecoxao/ps5-pup-unpacker)
   (extraction logic, filenames)
 - **ps5-payload-dev** – SDK, ELF loader, deploy
-  ([sdk](https://github.com/ps5-payload-dev/sdk))
+  ([sdk](https://github.com/ps5-payload-dev/sdk)) and
+  [ftpsrv](https://github.com/ps5-payload-dev/ftpsrv) (SELF pager table)
+- **idlesauce** – [ps5-self-pager](https://github.com/idlesauce/ps5-self-pager)
+  and [PS5-SELF-Decrypter](https://github.com/idlesauce/PS5-SELF-Decrypter)
+  (SELF decryption method via the kernel pager table)
+- **EchoStretch** – [ps5-app-dumper](https://github.com/EchoStretch/ps5-app-dumper)
+  (13.60 pagertab entry)
 - SpecterDev, LeGend, Scene-Collective/l0lhax/idc, LemonHaze – see the
   upstream READMEs
 

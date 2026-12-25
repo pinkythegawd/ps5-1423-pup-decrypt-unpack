@@ -23,7 +23,7 @@ CFLAGS  := -Wall -Werror -g
 
 all: $(ELF)
 
-$(ELF): $(SRCS) inflate.h
+$(ELF): $(SRCS) inflate.h self_decrypt.h
 	$(CC) $(CFLAGS) -o $@ $(SRCS)
 
 clean:

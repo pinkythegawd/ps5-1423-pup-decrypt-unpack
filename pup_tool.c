@@ -12,6 +12,9 @@
  *      /mnt/usb0/<entryname>.dec.
  *   3. Immediately extract this .dec file with the same algorithm as
  *      pup_unpacker (zlib / block tables / ID names).
+ *   4. For every extracted file that is a SELF (magic 0xEEF51454 / 0x1D3D154F),
+ *      decrypt it via the kernel self-pager and write <file>.elf
+ *      (see self_decrypt.h).
  *
  * Requires elevated privileges on the console (kstuff-ng / root).
  * Contains no Sony binaries, keys or firmware files.
@@ -79,6 +82,8 @@ static void plog(const char *fmt, ...) {
 }
 
 #define LOG(...) plog(__VA_ARGS__)
+
+#include "self_decrypt.h"
 
 /* ------------------------------------------------------------------ */
 /* Privileges: /dev/pup_update0 needs elevated ucred rights              */
@@ -900,6 +905,8 @@ static int extract_pup(const char *dec_path, const char *out_dir) {
   pup_header header;
   pup_segment *segs = NULL;
   int *table_owner = NULL;
+  char (*extracted)[1024] = NULL;
+  int extracted_count = 0;
 
   if (fd < 0) {
     LOG("  Cannot open %s: %s\n", dec_path, strerror(errno));
@@ -945,6 +952,10 @@ static int extract_pup(const char *dec_path, const char *out_dir) {
     goto end;
   }
 
+  if (count <= 2048) {
+    extracted = (char (*)[1024])calloc(count, 1024);
+  }
+
   for (uint16_t i = 0; i < count; i++) {
     uint32_t special = segs[i].flags & 0xF0000000u;
     if (special == 0xE0000000u || special == 0xF0000000u) continue;
@@ -980,11 +991,25 @@ static int extract_pup(const char *dec_path, const char *out_dir) {
       /* as in decrypt.c: log individual errors, keep extracting the rest */
       LOG("  Failed to extract %s (continuing)\n", rel);
       rc = -1;
+    } else if (extracted && extracted_count < (int)count) {
+      snprintf(extracted[extracted_count], 1024, "%s", full);
+      extracted_count++;
     }
   }
   LOG("  Extraction complete: %s\n", out_dir);
+
+  /* SELF-Pass erst nach der kompletten Extraktion: so gehen keine
+   * extrahierten Dateien verloren, falls ein SELF nicht entschlüsselbar ist.
+   * Ausgabe: <datei>.elf neben der verschlüsselten Originaldatei. */
+  if (extracted_count > 0) {
+    LOG("  SELF-Pass: prüfe %d extrahierte Datei(en) ...\n", extracted_count);
+    for (int j = 0; j < extracted_count; j++) {
+      (void)self_try_decrypt_file(extracted[j], extracted[j]);
+    }
+  }
   rc = 0;
 end:
+  free(extracted);
   free(table_owner);
   free(segs);
   close(fd);
