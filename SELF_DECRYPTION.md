@@ -22,12 +22,18 @@ PS5UPDATE.PUP (BLS2-Container, Magic "SLB2" 0x32424C53)
 │     ELF-Header + Program-Header im Klartext, Segmentdaten AES-verschlüsselt
 │     → <datei>.elf
 │
-├─ Schicht 4: PFS-Images (ssd0.system_b, ssd0.system_ex_b)             ❌ offen
-│     AES-XTS-verschlüsselte PFS-Images mit EKPFS/Image-Key
+├─ Schicht 4: exFAT-System-Images (ssd0.system_b, ssd0.system_ex_b,    ⚠ vom PUP-Oracle abhängig
+│              ssd0.preinst)                                             (kein PFS/EKPFS!)
+│     640 MiB / 1,5 GiB / 148 MiB; nach PUP-Entschlüsselung normale
+│     exFAT-Dateisysteme (mounten oder mit 7-Zip entpacken).
+│     Der Oracle (/dev/pup_update0) liefert diese Segmente NUR, wenn
+│     installierte FW <= Ziel-PUP und gleiche Major-Version ist.
+│     Die Dateien darin sind wieder SELF → Schicht 3.
 │
 └─ Schicht 5: Firmware für Nebenprozessoren                              ❌ teilweise offen
       titania.bls, eap_kbl.bin, emc_salina_*.bls, floyd_salina_c*.bls,
-      usb_pdc_salina_c.bls, ariel_sec_ldr_a.bin, oberon_sec_ldr_a..f.bin
+      usb_pdc_salina_c.bls, ariel_sec_ldr_a.bin, oberon_sec_ldr_a..f.bin,
+      wlanbt.bin
 ```
 
 ## Schicht 1 – PUP-Container (erledigt)
@@ -122,17 +128,81 @@ In jedem Kernel gab es exakt einen Treffer – 13.60 bei `DATA_BASE + 0xE03910`,
 - **14.40/14.42:** Pager-Tabellen-Offset noch nicht öffentlich bekannt (Stand
   25.12.2026) – im `self_decrypt.h`-Tabelleneintrag leicht ergänzbar, sobald der
   Kernel-Dump vorliegt.
-- **Schicht 4 – PFS-Images** (`ssd0.system_b`, `ssd0.system_ex_b`, `ssd0.preinst`):
-  eigene AES-XTS-PFS-Images mit EKPFS/Image-Key. Werkzeuge: MkPFS /
-  MkPFS.CSharp (PC, brauchen `--ekpfs-key`), auf der Konsole `nmount` über das
-  System (nur bei passender Firmware). Der PUP-Oracle liefert diese Dateien nur
-  bei gleicher Major-Version und installierter FW ≤ Ziel-PUP.
+- **Schicht 4 – System-Images** (`ssd0.system_b`, `ssd0.system_ex_b`,
+  `ssd0.preinst`) sind **exFAT-Dateisysteme** (Sony-„tEXFAT“), **keine
+  PFS-Images** – siehe eigener Abschnitt unten. Nach erfolgreicher
+  PUP-Entschlüsselung kann man sie direkt mounten oder z. B. mit 7-Zip
+  entpacken; die enthaltenen Dateien sind dann wieder SELF (Schicht 3).
 - **Schicht 5 – Firmware der Nebenprozessoren:** `titania.bls`, `eap_kbl.bin`,
   `emc_salina_*.bls`, `floyd_salina_c.bls`, `usb_pdc_salina_c.bls`,
   `ariel_sec_ldr_a.bin`, `oberon_sec_ldr_a..f.bin` sind eigene Formate/Programme
   für Titania (EFC/EAP), Salina (EMC) und den Secure Loader. Einige Keys sind
   öffentlich dokumentiert (psdevwiki „Keys“), andere nicht.
-- **`wlanbt.bin`:** wie bei zecoxao beschrieben nur mit passenden Schlüsseln.
+- **`wlanbt.bin`:** WLAN/Bluetooth-Firmware-Blob, kein Dateisystem – wie bei
+  zecoxao beschrieben nur mit passenden Schlüsseln; der Oracle liefert es nur
+  bei passender Firmware.
+
+## Die System-Images (ssd0.system_b, ssd0.system_ex_b, ssd0.preinst) sind exFAT
+
+**Korrektur einer häufigen Annahme:** Diese drei Segmente sind keine
+PFS-Images und brauchen keinen EKPFS/MkPFS.
+
+Belege:
+- psdevwiki „Partitions“ (Stand 05.12.2026): `ssd0.system_b` (640 MiB,
+  Systemdateien), `ssd0.system_ex_b` (1,50 GiB, System-Exe­cutables),
+  `ssd0.preinst` (148 MiB, Fonts) – alle **„tEXFAT fs“**.
+- `zecoxao/ps5-pup-unpacker` (README): „The filesystem images in updates are
+  FAT32, exFAT, etc images and can be mounted or unpacked with other tools
+  (for example 7zip with Formats exFAT).“
+- `shadps5-emu/shadLauncher5` (PS5 PUP Viewer): durchsucht die „exFAT system
+  images (ssd0.system_b, ssd0.system_ex_b)“.
+- Community-Berichte über öffentlich vorhandene entschlüsselte Firmware-Archive
+  (5.50, 6.02, 10.60): die System-Images sind „plain exFAT filesystems (fully
+  decrypted), not encrypted blobs“.
+
+**Was also fehlt, um sie zu bekommen:** nur die Entschlüsselung der PUP-Segmente
+durch `/dev/pup_update0`. Der Oracle verweigert genau diese Segmente
+(`ssd0.system_b`, `ssd0.system_ex_b`, `ssd0.preinst`, `wlanbt.bin`), wenn die
+installierte Firmware nicht zur Ziel-Firmware passt (gleiche Major-Version und
+installierte FW ≤ Ziel-PUP). Das ist eine SBL-Entscheidung mit den Schlüsseln aus
+Titania – **keine** Frage eines EKPFS.
+
+### Und der „EKPFS-Key aus dem laufenden Kernel“?
+
+Wenn man wirklich ein **PFS-Image** (z. B. aus einem PKG) entschlüsseln will,
+braucht man den 32-Byte-**EKPFS**; daraus werden mit dem `crypt_seed` aus dem
+Superblock (`+0x370`, 16 Bytes) die XTS-Schlüssel abgeleitet
+(`HMAC-SHA256(EKPFS, 1 || seed)` für Tweak, `… 2 || seed` für Data). MkPFS auf
+dem PC kann mit `--ekpfs-key <64 hex>` ein solches Image öffnen.
+
+Nach öffentlicher Analyse des PS5-Kernels (GiantPluto, „The execution of a (f/d)
+package on PS5“, FW 4.03; `kstuff-ng`/`etaHEN`; `ps4-hen`) gilt aber:
+- `mountpfs` nimmt `eekpfs` (256 Byte) oder `ekpfs` (32 Byte) aus den
+  Mount-Optionen, reicht sie an den SBL-Mailbox-Aufruf (Typ `0x11`) weiter.
+  SBL leitet EKPFS und die AES-XTS-Schlüssel **innerhalb des Sicherheitsbereichs**
+  ab und gibt **nur zwei 32-Bit-Slot-Handles** zurück (`tweakId`, `dataId`).
+- Der FreeBSD-Kernel speichert nur diese Handles: im PFS-Mount-Kontext
+  (`+0x474`/`+0x478`) und in einem 0x58-Byte-RB-Tree-Knoten
+  (`(dataId << 32) | tweakId`). „Actual AES keys never enter FreeBSD-kernel
+  address space: SBL keeps them behind the ‚80021003‘ service boundary.“
+- Die einzigen EKPFS-abgeleiteten Rohschlüssel im Kernel-Speicher gehören zur
+  **Fake-Key-Tabelle** von kstuff/etaHEN (`key_area`, 63 × 32 Bytes) – die
+  werden nur für fake-signierte FPKGs berechnet, indem das 256-Byte-`eekpfs` mit
+  dem öffentlichen `ypkg`-RSA-Key entschlüsselt wird. Die System-Images nutzen
+  diesen Weg nicht.
+- `wlanbt.bin` ist gar kein Dateisystem.
+
+Außerdem: Die WebContent-ARW aus HenKatio kann **keinen Kernel-Speicher lesen**
+(Adressen mit hi-Dword > `0x1FFFFF` sind außerhalb, der Kernel liegt bei
+`0xffffffff8…`). Für Kernel-Lesezugriffe braucht es die Kernel-R/W der
+Jailbreak-Kette (ElNino/Relapse) bzw. ein Payload mit
+`kernel_copyout`/`kernel_getlong` aus dem `ps5-payload-sdk`.
+
+**Fazit:** Für die PUP-System-Images ist der zweite Weg so nicht umsetzbar
+(kein PFS, kein EKPFS im Kernel). Der erste Weg – auf einer Konsole mit
+passender Firmware die PUP-Segmente über den Oracle entschlüsseln (und die
+SELF-Dateien über den Kernel-Self-Pager, Schicht 3) – ist der Weg, der
+tatsächlich funktioniert.
 
 ## Öffentliche Referenzen
 

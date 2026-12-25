@@ -248,9 +248,15 @@ Palette: cyan `#21d9f3`, pink `#ff2d91`, background `#070b16`, text `#eaf3ff`.
 
 (Unchanged compared to the individual tools)
 
-- `ssd0.system_b`, `ssd0.system_ex_b`, `wlanbt.bin` are only decrypted if the
-  **installed** firmware is ≤ the target PUP and in the same major version
-  (e.g. 14.20 → 14.22 is fine, 13.60 → 14.22 is not).
+- `ssd0.system_b`, `ssd0.system_ex_b`, `ssd0.preinst` are **exFAT** system images
+  (not PFS – no EKPFS/MkPFS needed) and, like `wlanbt.bin`, are only delivered
+  decrypted by `/dev/pup_update0` if the **installed** firmware is ≤ the target
+  PUP and in the same major version (e.g. 14.20 → 14.22 is fine, 13.60 → 14.22
+  is not). After that they can be mounted or unpacked with 7-Zip; the files inside
+  are SELF again and are decrypted by the SELF pass.
+  Why no EKPFS from the kernel: the PS5 kernel only holds SBL key handles
+  (`tweakId`/`dataId`) – the actual keys stay in the security processor
+  (see [`SELF_DECRYPTION.md`](SELF_DECRYPTION.md), section „Die System-Images …“).
 - SELF files (`kernel.bin`, `updatemode.self`, `*_sec_ldr_*.bin`, …) are
   decrypted on the console via the kernel self-pager (`<file>.elf`). The keys
   stay in the security processor and cannot be extracted; therefore SELF
@@ -259,10 +265,10 @@ Palette: cyan `#21d9f3`, pink `#ff2d91`, background `#070b16`, text `#eaf3ff`.
   for newer firmwares (e.g. 14.40/14.42) the offset is not known yet.
 - SELF decryption needs kernel R/W to work (the payload gets it from the ELF
   loader / etaHEN); the payload's `ucred` rights are raised inside the process.
-- Not every file inside the PUP is a SELF: PFS images (`ssd0.system_b`,
-  `ssd0.system_ex_b`, …) and firmware blobs for the co-processors
-  (`titania.bls`, `eap_kbl.bin`, `emc_salina_*.bls`, …) use their own formats
-  and keys.
+- Not every file inside the PUP is a SELF: the exFAT images (`ssd0.system_b`,
+  `ssd0.system_ex_b`, `ssd0.preinst`) and firmware blobs for the co-processors
+  (`titania.bls`, `eap_kbl.bin`, `emc_salina_*.bls`, `wlanbt.bin`, …) use
+  their own formats and keys.
 - Network PUPs (`file_header.flags & 1`) are rejected.
 - For 14.22 you need an initial entry point (WebKit exploit → ELF loader on TCP
   9021 or etaHEN); the payload then requests the privileges itself.
