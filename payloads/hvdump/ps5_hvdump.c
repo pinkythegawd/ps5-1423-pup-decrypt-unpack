@@ -52,18 +52,29 @@ static const hv_region_t regions[] = {
 };
 #define NREGIONS (sizeof(regions) / sizeof(regions[0]))
 
-/* SVM-Signaturen (3-Byte-Präfixe) */
+/* AMD-SVM-Signaturen (korrekte Opcodes, AMD64 APM Vol. 2) */
 static const uint8_t sigs[][4] = {
-    { 0x0F, 0x01, 0xC4, 0x00 },  /* VMRUN */
-    { 0x0F, 0x01, 0xC2, 0x00 },  /* VMSAVE */
-    { 0x0F, 0x01, 0xC0, 0x00 },  /* VMLOAD */
-    { 0x0F, 0x01, 0xCF, 0x00 },  /* INVLPGA */
-    { 0x0F, 0x01, 0xD6, 0x00 },  /* SKINIT/STGI */
+    { 0x0F, 0x01, 0xD8, 0x00 },  /* VMRUN — NUR im Hypervisor! */
+    { 0x0F, 0x01, 0xDA, 0x00 },  /* VMLOAD — Host-seitig */
+    { 0x0F, 0x01, 0xDE, 0x00 },  /* SKINIT — Host-seitig */
 };
 #define NSIGS (sizeof(sigs) / sizeof(sigs[0]))
 
+/* Gast-Seiten (im Kernel, NICHT diskriminierend — nur loggen) */
+static const uint8_t guest_sigs[][4] = {
+    { 0x0F, 0x01, 0xD9, 0x00 },  /* VMMCALL — Hypercall (auch im Kernel) */
+    { 0x0F, 0x01, 0xDB, 0x00 },  /* VMSAVE — auch im Kernel */
+    { 0x0F, 0x01, 0xDC, 0x00 },  /* STGI — auch im Kernel */
+    { 0x0F, 0x01, 0xDD, 0x00 },  /* CLGI — auch im Kernel */
+    { 0x0F, 0x01, 0xDF, 0x00 },  /* INVLPGA — auch im Kernel */
+};
+#define NGUEST (sizeof(guest_sigs) / sizeof(guest_sigs[0]))
+
 static const char *sig_names[] = {
-    "VMRUN", "VMSAVE", "VMLOAD", "INVLPGA", "SKINIT"
+    "VMRUN", "VMLOAD", "SKINIT"
+};
+static const char *guest_names[] = {
+    "VMMCALL", "VMSAVE", "STGI", "CLGI", "INVLPGA"
 };
 
 #define PAGE_SIZE 0x4000  /* 16 KB GPU-Granularität */
@@ -120,15 +131,27 @@ static int listen_host(uint16_t port) {
     return cfd;
 }
 
-/* Scan einer 16-KB-Seite nach SVM-Signaturen */
+/* Scan einer 16-KB-Seite nach AMD-SVM-Signaturen
+ * Rückgabe: 0 = nichts, 1 = HV-Signatur (VMRUN/VMLOAD/SKINIT), 2 = Gast-Signatur
+ */
 static int scan_page(const uint8_t *page, size_t len, int *sig_idx, uint64_t *sig_off) {
     for (size_t i = 0; i + 3 < len; i++) {
+        /* HV-Signaturen (nur im Hypervisor) */
         for (int s = 0; s < (int)NSIGS; s++) {
             if (page[i] == sigs[s][0] && page[i+1] == sigs[s][1] &&
                 page[i+2] == sigs[s][2]) {
                 *sig_idx = s;
                 *sig_off = i;
                 return 1;
+            }
+        }
+        /* Gast-Signaturen (nur loggen, kein HV-Beweis) */
+        for (int s = 0; s < (int)NGUEST; s++) {
+            if (page[i] == guest_sigs[s][0] && page[i+1] == guest_sigs[s][1] &&
+                page[i+2] == guest_sigs[s][2]) {
+                *sig_idx = -(s + 1);  /* negativ = Gast */
+                *sig_off = i;
+                return 2;
             }
         }
     }
@@ -210,31 +233,40 @@ int main(int argc, char **argv, char **envp) {
             total_mapped++;
             pages_this++;
 
-            /* Nach SVM-Signaturen scannen */
+            /* Nach AMD-SVM-Signaturen scannen */
             int sig_idx = -1;
             uint64_t sig_off = 0;
-            if (scan_page((const uint8_t *)mapped, PAGE_SIZE, &sig_idx, &sig_off)) {
+            int scan_rc = scan_page((const uint8_t *)mapped, PAGE_SIZE, &sig_idx, &sig_off);
+            if (scan_rc == 1) {
+                /* HV-TREFFER (VMRUN/VMLOAD/SKINIT) — nur im Hypervisor! */
                 total_hits++;
                 struct hv_rec rec;
                 memset(&rec, 0, sizeof(rec));
-                snprintf(rec.tag, sizeof(rec.tag), "SIG_%s", sig_names[sig_idx]);
+                snprintf(rec.tag, sizeof(rec.tag), "HV_%s", sig_names[sig_idx]);
                 rec.phys = phys;
                 rec.len = PAGE_SIZE;
                 rec.sig_off = sig_off;
                 rec.sig_idx = (uint32_t)sig_idx;
                 send_all(fd, &rec, sizeof(rec));
-
-                /* Die komplette Seite senden (fuer spaetere Analyse) */
                 send_all(fd, mapped, PAGE_SIZE);
 
                 snprintf(line, sizeof(line),
-                         "HIT %s @ 0x%llx +0x%llx (%s)\n",
+                         "HV_HIT %s @ 0x%llx +0x%llx (%s)\n",
                          sig_names[sig_idx],
                          (unsigned long long)phys,
                          (unsigned long long)sig_off,
                          reg->name);
                 send_line(fd, line);
                 printf("hvdump: %s", line);
+            } else if (scan_rc == 2) {
+                /* Gast-Signatur (VMMCALL etc.) — nur loggen */
+                snprintf(line, sizeof(line),
+                         "GUEST %s @ 0x%llx +0x%llx (%s)\n",
+                         guest_names[-(sig_idx + 1)],
+                         (unsigned long long)phys,
+                         (unsigned long long)sig_off,
+                         reg->name);
+                send_line(fd, line);
             }
 
             munmap(mapped, PAGE_SIZE);

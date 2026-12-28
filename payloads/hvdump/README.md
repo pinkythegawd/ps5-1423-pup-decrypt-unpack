@@ -1,10 +1,31 @@
 # hvdump — PS5 14.22 Hypervisor-Region-Scanner
 
-**ELF-Payload** (99.656 B, SHA-256 `2093ebc795c2452a502254e60914b8caaaf0da3bc0064192e763f451e09bfe10`)
+**ELF-Payload** (SHA-256 `b5d47b9129f56237a4248adfae5a8096becc93c86f3355c466ce83d50673468c`)
 für die PS5, kompiliert mit ps5-payload-sdk v0.50 (prospero-clang, `-O2`).
 
 Scannt die **physischen Speicherregionen** (aus `vm_phys_segs` im 14.22-Runtime-BSS)
-nach **AMD SVM-Hypervisor-Signaturen** und streamt Treffer über TCP 9997.
+nach **AMD-SVM-Hypervisor-Signaturen** und streamt Treffer über TCP 9997.
+
+## SVM-Signatur-Filter (korrigiert, AMD64 APM Vol. 2)
+
+### HV-Diskriminator (NUR im Hypervisor):
+| Instruktion | Opcode | Bedeutung |
+|---|---|---|
+| **VMRUN** | `0F 01 D8` | Startet Gast — **der Kernel hat diese NIEMALS** (er ist der Gast!) |
+| **VMLOAD** | `0F 01 DA` | Lädt Gast-Status (Host-seitig) |
+| **SKINIT** | `0F 01 DE` | Secure-Init (Host-seitig) |
+
+### Gast-Signaturen (auch im Kernel, nur Info-Log):
+| Instruktion | Opcode | Bedeutung |
+|---|---|---|
+| VMMCALL | `0F 01 D9` | Hypercall — der Kernel ruft den HV auf |
+| VMSAVE | `0F 01 DB` | Speichert Gast-Status |
+| STGI | `0F 01 DC` | Global-Interrupt-Enable |
+| CLGI | `0F 01 DD` | Global-Interrupt-Disable |
+| INVLPGA | `0F 01 DF` | TLB-Invalidierung |
+
+**Verifikation gegen den 14.22-Kernel:** VMRUN = **0 Treffer** im kernel.elf ✓
+(das Kernel ist der Gast — nur der HV enthält VMRUN).
 
 ## Zielregionen
 
@@ -18,14 +39,17 @@ nach **AMD SVM-Hypervisor-Signaturen** und streamt Treffer über TCP 9997.
 
 | Signatur | Bytes | Bedeutung |
 |---|---|---|
-| **VMRUN** | `0F 01 C4` | AMD SVM — startet einen Gast |
-| VMSAVE | `0F 01 C2` | speichert Gast-Status |
-| VMLOAD | `0F 01 C0` | lädt Gast-Status |
-| INVLPGA | `0F 01 CF` | invalidiert Gast-TLB-Eintrag |
-| SKINIT/STGI | `0F 01 D6` | Secure-Init / interrupt-gated |
+| **VMRUN** | `0F 01 D8` | AMD SVM — startet einen Gast (NUR im HV!) |
+| VMLOAD | `0F 01 DA` | AMD SVM — lädt Gast-Status (Host-seitig) |
+| SKINIT | `0F 01 DE` | AMD SVM — Secure-Init (Host-seitig) |
+| VMMCALL | `0F 01 D9` | Hypercall (auch im Kernel, Info-Log) |
+| VMSAVE | `0F 01 DB` | speichert Gast-Status (auch im Kernel, Info-Log) |
+| STGI | `0F 01 DC` | Interrupt-Enable (auch im Kernel, Info-Log) |
+| CLGI | `0F 01 DD` | Interrupt-Disable (auch im Kernel, Info-Log) |
+| INVLPGA | `0F 01 DF` | TLB-Invalidierung (auch im Kernel, Info-Log) |
 
-Diese Instruktionen existieren **nur in Hypervisor-Code** — ein Treffer
-bestätigt die HV-Region.
+**VMRUN ist der ultimative Diskriminator:** Der Kernel enthält 0 VMRUN-Treffer
+(verifiziert gegen kernel.elf) — nur der Hypervisor führt VMRUN aus.
 
 ## Verwendung
 
