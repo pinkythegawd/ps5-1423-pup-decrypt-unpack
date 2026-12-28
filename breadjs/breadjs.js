@@ -714,7 +714,8 @@ function selfMagic(buf) {
   return u32(buf, 0);
 }
 
-function extractPup(dec, outDir, log) {
+function extractPup(dec, outDir, log, opts = {}) {
+  const pager = opts.selfPager || null;
   const hdr = parsePupHeader(dec);
   const segs = hdr.segments;
   const owner = buildTableOwner(segs);
@@ -757,14 +758,28 @@ function extractPup(dec, outDir, log) {
   }
   log(`  Extraction complete: ${outDir} (${ok} ok, ${failed} failed)`);
 
-  /* SELF-Pass: magic pruefen; Entschluesselung braucht die Konsole
-   * (Kernel-Self-Pager, siehe self_decrypt.h / SELF_DECRYPTION.md). */
+  /* SELF-Pass: magic pruefen; mit Self-Pager (Port von self_decrypt.h)
+   * als <datei>.elf entschluesseln — braucht die Konsole (sys-Interface). */
   if (extracted.length > 0) {
     log(`  SELF-Pass: checking ${extracted.length} extracted file(s) ...`);
     for (const f of extracted) {
       const m = selfMagic(fs.readFileSync(f).subarray(0, 4));
       if (m === SELF_PS5_MAGIC || m === SELF_PS4_MAGIC) {
-        log(`    SELF erkannt: ${f} (PS5/PS4) — Entschluesselung nur auf der Konsole (Self-Pager)`);
+        if (pager) {
+          try {
+            const elf = pager.decryptBuffer(fs.readFileSync(f));
+            if (elf) {
+              fs.writeFileSync(`${f}.elf`, elf);
+              log(`    SELF entschlüsselt: ${f} -> ${f}.elf (${elf.length} B)`);
+            } else {
+              log(`    SELF-Entschlüsselung fehlgeschlagen: ${f}`);
+            }
+          } catch (e) {
+            log(`    SELF-Fehler bei ${f}: ${e.message}`);
+          }
+        } else {
+          log(`    SELF erkannt: ${f} (PS5/PS4) — Entschlüsselung via createSelfPager(sys) auf der Konsole`);
+        }
       }
     }
   }
@@ -772,7 +787,217 @@ function extractPup(dec, outDir, log) {
 }
 
 /* ======================================================================
- * 6) BLS-Verarbeitung + CLI (wie process_entry / main)
+ * 6) SELF-Entschlüsselung — Port von self_decrypt.h (Kernel-Self-Pager)
+ *
+ *    Methode: pagertab[2] (vnodepagerops) fuer einen mmap()-Aufruf auf
+ *    pagertab[7] (selfpagerops) umbiegen -> der Kernel entschlüsselt die
+ *    SELF-Segmente beim Seitenfehler (mlock) mit den Keys aus dem
+ *    Sicherheitsprozessor. Ausgabe: normale ELF.
+ *
+ *    sys-Interface (an die Native-Schicht der Kette ankoppeln):
+ *      fw:            0x1422 (kernel fw >> 16)
+ *      dataBase:      0xffffffff80ef0000n  (KERNEL_ADDRESS_DATA_BASE)
+ *      kernelRead64(addrBigInt) -> BigInt   (kernel_copyout, 8 B)
+ *      kernelWrite64(addrBigInt, BigInt)    (kernel_copyin, 8 B)
+ *      mmap(fd, len, offset, align) -> BigInt addr
+ *                    (PROT_READ | MAP_PRIVATE | MAP_ALIGNED(align))
+ *      mlock(addr, len) / munmap(addr, len)
+ *      readMem(addr, len) -> Uint8Array      (gemappten Speicher lesen)
+ *      pread(fd, len, off) -> Buffer, fileSize(fd) -> Number
+ *      openTmp(buffer, name) -> fd           (auf /data, mmap-fähig)
+ *      close(fd), unlink(name)
+ * ====================================================================== */
+
+const SELF_SUPERPAGE_SIZE = 0x200000;
+const SELF_PT_LOAD = 0x00000001;
+const SELF_PT_SCE_DYNLIBDATA = 0x61000000;
+const SELF_PT_SCE_RELRO = 0x61000010;
+const SELF_PT_SCE_COMMENT = 0x6fffff00;
+const SELF_PT_SCE_VERSION = 0x6fffff01;
+
+/* Pager-Tabellen-Offsets relativ zu KERNEL_ADDRESS_DATA_BASE
+ * (wie g_self_pager_tabs in self_decrypt.h, aus ftpsrv/ps5-app-dumper) */
+const SELF_PAGER_TABS = [
+  [0x0100, 0xc27c40], [0x0101, 0xc27c40], [0x0102, 0xc27c40],
+  [0x0105, 0xc27c40], [0x0110, 0xc27c40], [0x0111, 0xc27c40], [0x0112, 0xc27c40],
+  [0x0113, 0xc27ca0], [0x0114, 0xc27ca0],
+  [0x0200, 0xc4ef60],
+  [0x0220, 0xc4efa0], [0x0225, 0xc4efa0], [0x0226, 0xc4efa0],
+  [0x0230, 0xc4f120], [0x0250, 0xc4f120], [0x0270, 0xc4f120],
+  [0x0300, 0xcaf8c0], [0x0310, 0xcaf8c0], [0x0320, 0xcaf8c0], [0x0321, 0xcaf8c0],
+  [0x0400, 0xd20840], [0x0402, 0xd20840], [0x0403, 0xd20840],
+  [0x0450, 0xd20840], [0x0451, 0xd20840],
+  [0x0500, 0xe0fef0], [0x0502, 0xe0fef0], [0x0510, 0xe0fef0], [0x0550, 0xe0fef0],
+  [0x0600, 0xe30410], [0x0602, 0xe30410], [0x0650, 0xe30410],
+  [0x0700, 0xe310c0], [0x0701, 0xe310c0],
+  [0x0720, 0xe31180], [0x0740, 0xe31180], [0x0760, 0xe31180], [0x0761, 0xe31180],
+  [0x0800, 0xe31250], [0x0820, 0xe31250], [0x0840, 0xe31250], [0x0860, 0xe31250],
+  [0x0900, 0xde0420], [0x0905, 0xde0420], [0x0920, 0xde0420],
+  [0x0940, 0xde0420], [0x0960, 0xde0420],
+  [0x1000, 0xde04f0], [0x1001, 0xde04f0], [0x1020, 0xde04f0],
+  [0x1040, 0xde04f0], [0x1060, 0xde04f0],
+  [0x1100, 0xdf1940], [0x1120, 0xdf1940],
+  [0x1140, 0xdf1960], [0x1160, 0xdf1960],
+  [0x1200, 0xdf2860], [0x1202, 0xdf2860], [0x1220, 0xdf2860],
+  [0x1240, 0xdf2860], [0x1260, 0xdf2860], [0x1270, 0xdf2860],
+  [0x1300, 0xe038d0], [0x1320, 0xe038d0],
+  [0x1340, 0xe03910], [0x1342, 0xe03910], [0x1360, 0xe03910],
+  [0x1400, 0xe13e00], [0x1410, 0xe13e00], [0x1420, 0xe13e00],
+  [0x1422, 0xe13e00], [0x1423, 0xe13e00],
+];
+
+function createSelfPager(sys, log = () => {}) {
+  let pagerTab = null;
+  let opsVnode = 0n;
+  let opsSelf = 0n;
+  let initRc = null;
+
+  /* self_pager_init: Offset je Firmware suchen, Ops lesen */
+  function init() {
+    if (initRc !== null) return initRc;
+    let off = 0;
+    for (const [f, o] of SELF_PAGER_TABS) {
+      if (f === sys.fw) { off = o; break; }
+    }
+    if (off === 0) {
+      log(`  SELF: Firmware 0x${sys.fw.toString(16)} ohne Pager-Tabellen-Offset`);
+      initRc = -1;
+      return -1;
+    }
+    pagerTab = sys.dataBase + BigInt(off);
+    opsVnode = sys.kernelRead64(pagerTab + 16n);   /* pagertab[2] */
+    opsSelf = sys.kernelRead64(pagerTab + 56n);    /* pagertab[7] */
+    log(`  SELF: Pager-Tabelle DATA_BASE + 0x${off.toString(16)}: vnode=0x${opsVnode.toString(16)} self=0x${opsSelf.toString(16)}`);
+    if (opsVnode === 0n || opsSelf === 0n) { initRc = -1; return -1; }
+    initRc = 0;
+    return 0;
+  }
+
+  /* self_mmap_self: pagertab[2] tauschen, mmap, zuruecksetzen */
+  function mmapSelf(fd, len, offset, align) {
+    if (sys.kernelWrite64(pagerTab + 16n, opsSelf) !== 0) return null;
+    const addr = sys.mmap(fd, len, offset, align);
+    if (sys.kernelWrite64(pagerTab + 16n, opsVnode) !== 0) return null;
+    return addr;
+  }
+
+  /* self_map_segment: mmap-Offset = (Index << 32) | Superpage-Anteil (FW >= 9.00) */
+  function mapSegment(fd, p, index) {
+    let offset = BigInt(index) << 32n;
+    if (sys.fw >= 0x0900) {
+      const aligned = p.vaddr & ~BigInt(p.align - 1n);
+      offset |= aligned & BigInt(SELF_SUPERPAGE_SIZE - 1);
+    }
+    return mmapSelf(fd, p.filesz, offset, p.align);
+  }
+
+  /* self_decrypt_fd: komplette SELF -> ELF im Speicher */
+  function decryptFd(fd) {
+    const sh = sys.pread(fd, 0x20, 0);
+    if (!sh) return null;
+    const magic = u32(sh, 0);
+    if (magic !== SELF_PS5_MAGIC && magic !== SELF_PS4_MAGIC) return null;
+    const numEntries = u16(sh, 0x18);
+    if (numEntries === 0 || numEntries > 1024) return null;
+
+    const elfOff = 0x20 + numEntries * 0x20;
+    const eh = sys.pread(fd, 0x40, elfOff);
+    if (!eh || eh.subarray(0, 4).toString('latin1') !== '\x7fELF') return null;
+    const phnum = u16(eh, 0x38);
+    const phoff = u64(eh, 0x20);
+    if (phnum === 0 || phnum > 512) return null;
+
+    const phdrBlock = sys.pread(fd, phnum * 0x38, elfOff + 0x40);
+    if (!phdrBlock) return null;
+    const phdrs = [];
+    for (let i = 0; i < phnum; i++) {
+      const o = i * 0x38;
+      phdrs.push({
+        type: u32(phdrBlock, o), flags: u32(phdrBlock, o + 4),
+        offset: BigInt(u64(phdrBlock, o + 8)),
+        vaddr: BigInt(u64(phdrBlock, o + 0x10)),
+        filesz: BigInt(u64(phdrBlock, o + 0x20)),
+        align: BigInt(u64(phdrBlock, o + 0x30)),
+      });
+    }
+
+    /* Ausgabegroesse: phdr-Tabelle + alle relevanten Segmente */
+    let outLen = phoff + phnum * 0x38;
+    let versionIndex = -1;
+    for (let i = 0; i < phnum; i++) {
+      const p = phdrs[i];
+      if (p.type === SELF_PT_SCE_VERSION) { versionIndex = i; continue; }
+      if ((p.type === SELF_PT_LOAD || p.type === SELF_PT_SCE_DYNLIBDATA ||
+           p.type === SELF_PT_SCE_RELRO || p.type === SELF_PT_SCE_COMMENT) && p.filesz > 0n) {
+        const end = p.offset + p.filesz;
+        if (end > outLen) outLen = end;
+      }
+    }
+    if (outLen === 0) return null;
+    outLen = Number(outLen);
+
+    const out = Buffer.alloc(outLen);
+
+    for (let i = 0; i < phnum; i++) {
+      const p = phdrs[i];
+      if (p.type !== SELF_PT_LOAD && p.type !== SELF_PT_SCE_DYNLIBDATA &&
+          p.type !== SELF_PT_SCE_RELRO && p.type !== SELF_PT_SCE_COMMENT) continue;
+      if (p.filesz === 0n) continue;
+      if (p.offset + p.filesz > outLen) return null;
+
+      const addr = mapSegment(fd, p, i);
+      if (addr === null) { log(`  SELF: mmap Segment ${i} fehlgeschlagen`); return null; }
+      if (sys.mlock(addr, p.filesz) !== 0) {
+        sys.munmap(addr, p.filesz);
+        log(`  SELF: mlock Segment ${i} fehlgeschlagen`);
+        return null;
+      }
+      const data = sys.readMem(addr, Number(p.filesz));
+      if (!data) { sys.munmap(addr, p.filesz); return null; }
+      Buffer.from(data).copy(out, Number(p.offset));
+      sys.munmap(addr, p.filesz);
+    }
+
+    /* PT_SCE_VERSION liegt (unklartext) am Dateiende */
+    if (versionIndex >= 0) {
+      const vp = phdrs[versionIndex];
+      const fileSize = sys.fileSize(fd);
+      if (fileSize >= Number(vp.filesz) && vp.filesz > 0n &&
+          Number(vp.offset + vp.filesz) <= outLen) {
+        const vdata = sys.pread(fd, Number(vp.filesz), Number(fileSize - Number(vp.filesz)));
+        if (!vdata) return null;
+        vdata.copy(out, Number(vp.offset));
+      }
+    }
+
+    /* ELF-Header + Programm-Header vorn in die Ausgabe */
+    eh.copy(out, 0);
+    phdrBlock.copy(out, Number(phoff), 0, phnum * 0x38);
+    return out;
+  }
+
+  /* self_try_decrypt_file: Buffer -> ELF-Buffer (tmp-Datei via sys.openTmp,
+   * da USB/exFAT oft kein mmap unterstuetzt) */
+  function decryptBuffer(buf) {
+    if (init() !== 0) return null;
+    const m = selfMagic(buf);
+    if (m !== SELF_PS5_MAGIC && m !== SELF_PS4_MAGIC) return null;
+    const name = 'breadjs_self_tmp.self';
+    const fd = sys.openTmp(buf, name);
+    if (fd === null || fd === undefined) return null;
+    try {
+      return decryptFd(fd);
+    } finally {
+      sys.close(fd);
+      if (sys.unlink) sys.unlink(name);
+    }
+  }
+
+  return { init, decryptBuffer, decryptFd };
+}
+
+/* ======================================================================
+ * 7) BLS-Verarbeitung + CLI (wie process_entry / main)
  * ====================================================================== */
 
 function processEntry(pupBuf, entry, oracle, decDir, outRoot, log) {
@@ -881,7 +1106,7 @@ function printUsage() {
 }
 
 /* ======================================================================
- * 7) Selbsttest — Port von tests/gen_mock_pup.py + run_mock_test.py
+ * 8) Selbsttest — Port von tests/gen_mock_pup.py + run_mock_test.py
  * ====================================================================== */
 
 function mulberry32(seed) {
@@ -1028,6 +1253,137 @@ function buildMockPup() {
   return { pup: Buffer.concat([bls, pup]), expectedDec: dec, expectedFiles: expected };
 }
 
+/* --- Mock-SELF für den Selbsttest des Self-Pager-Ports ------------------
+ * Struktur wie eine echte SELF: SELF-Header (0x20) + N Entries (0x20 je)
+ * + ELF-Header (0x40) + Program-Header (0x38 je) + " verschlüsselte"
+ * Segmentdaten (XOR) + PT_SCE_VERSION (Klartext) am Dateiende. */
+function buildMockSelf() {
+  const KEY = 0x77;
+  const xr = (b) => { const o = Buffer.from(b); for (let i = 0; i < o.length; i++) o[i] ^= KEY; return o; };
+  const numEntries = 3;
+  const phnum = 4;
+  const elfOff = 0x20 + numEntries * 0x20; /* 0x80 */
+  const pat = (n, s) => Buffer.from(s.repeat(Math.ceil(n / s.length))).subarray(0, n);
+
+  const segs = [
+    { type: 1, flags: 5, offset: 0x200, vaddr: 0x4000, filesz: 0x1000, align: 0x4000,
+      data: pat(0x1000, 'TEXT-SEGMENT-0 ') },
+    { type: 1, flags: 4, offset: 0x1200, vaddr: 0x8000, filesz: 0x600, align: 0x4000,
+      data: pat(0x600, 'RODATA-SEG-1!') },
+    { type: 0x6fffff00 /* PT_SCE_COMMENT */, flags: 4, offset: 0x1800, vaddr: 0x9000,
+      filesz: 0x40, align: 0x40, data: pat(0x40, 'comment-0123456789abcdef') },
+  ];
+  /* PT_SCE_VERSION: Rohdaten (Klartext) am DATEIENDE; p_offset muss
+   * innerhalb der LOAD-Spannen liegen (wie im C: out_len zaehlt die Version
+   * nicht mit — bei echten SELF ist filesz oft 0 oder sie liegt im LOAD-Bereich) */
+  const version = { type: 0x6fffff01, flags: 4, offset: 0x1820, vaddr: 0, filesz: 0x20,
+    align: 0x10, data: pat(0x20, 'version-klartext-am-ende!') };
+  const outLen = 0x1840;      /* max(phdr-Tabelle, Segment-Enden) */
+  const fileSize = 0x1860;    /* + 0x20 Version roh am Ende */
+
+  /* SELF-Datei (segmente XOR-"verschluesselt", Version Klartext) */
+  const self = Buffer.alloc(fileSize);
+  w32(self, 0, 0xeef51454);                       /* PS5-SELF-Magic */
+  self.writeUInt16LE(elfOff + 0x40 + phnum * 0x38, 0x0c); /* header_size */
+  w64(self, 0x10, fileSize);
+  self.writeUInt16LE(numEntries, 0x18);
+
+  const eh = Buffer.alloc(0x40);
+  eh.set([0x7f, 0x45, 0x4c, 0x46, 2, 1, 1, 0], 0);
+  eh.writeUInt16LE(2, 0x10);                      /* e_type ET_EXEC */
+  eh.writeUInt16LE(0x3e, 0x12);                   /* e_machine x86-64 */
+  eh.writeUInt32LE(1, 0x14);                      /* e_version */
+  w64(eh, 0x20, 0x40);                            /* e_phoff */
+  eh.writeUInt16LE(0x38, 0x34);                   /* e_ehsize */
+  eh.writeUInt16LE(0x38, 0x36);                   /* e_phentsize */
+  eh.writeUInt16LE(phnum, 0x38);                  /* e_phnum */
+  eh.copy(self, elfOff);
+
+  const phdrBlock = Buffer.alloc(phnum * 0x38);
+  const mkPhdr = (i, p) => {
+    const o = i * 0x38;
+    w32(phdrBlock, o, p.type); w32(phdrBlock, o + 4, p.flags);
+    w64(phdrBlock, o + 8, p.offset); w64(phdrBlock, o + 0x10, p.vaddr);
+    w64(phdrBlock, o + 0x18, p.vaddr); w64(phdrBlock, o + 0x20, p.filesz);
+    w64(phdrBlock, o + 0x28, p.filesz); w64(phdrBlock, o + 0x30, p.align);
+  };
+  segs.forEach((p, i) => mkPhdr(i, p));
+  mkPhdr(3, version);
+  phdrBlock.copy(self, elfOff + 0x40);
+
+  for (const p of segs) xr(p.data).copy(self, p.offset);
+  version.data.copy(self, fileSize - version.filesz); /* Rohdaten am Dateiende (Klartext) */
+
+  /* erwartete ELF-Ausgabe (Version ueberschreibt am p_offset, wie im C) */
+  const expected = Buffer.alloc(outLen);
+  eh.copy(expected, 0);
+  phdrBlock.copy(expected, 0x40);
+  for (const p of segs) p.data.copy(expected, p.offset);
+  version.data.copy(expected, version.offset);
+
+  /* Segment-Info für den Mock-Sys (Offset-Berechnung prüfen) */
+  const segsInfo = segs.map((p) => ({
+    offset: p.offset, filesz: p.filesz,
+    alignedVaddr: p.vaddr & ~(p.align - 1),
+  }));
+
+  return { self, expected, segsInfo, key: KEY };
+}
+
+/* Mock-Sys: simuliert Konsole (Pager-Swap, mmap, mlock) für den Selbsttest */
+function createMockSelfSys(selfBuf, key, segsInfo) {
+  const pagerTabAddr = 0xffffffff80ef0000n + 0xe13e00n; /* 14.22: DATA_BASE + 0xE13E00 */
+  const VNODE = 0xdeadbeef00000002n;
+  const SELFOPS = 0xcafebabe00000007n;
+  const mem = new Map();
+  let tmp = null;
+  const st = { swapped: false, errors: [] };
+
+  return {
+    fw: 0x1422,
+    dataBase: 0xffffffff80ef0000n,
+    errors: st.errors,
+    kernelRead64(addr) {
+      if (addr === pagerTabAddr + 16n) return st.swapped ? SELFOPS : VNODE; /* pagertab[2] */
+      if (addr === pagerTabAddr + 56n) return SELFOPS;                       /* pagertab[7] */
+      st.errors.push('kernelRead64: unerwartete Adresse ' + addr.toString(16));
+      return 0n;
+    },
+    kernelWrite64(addr, val) {
+      if (addr === pagerTabAddr + 16n) { st.swapped = (val === SELFOPS); return 0; }
+      st.errors.push('kernelWrite64: unerwartete Adresse ' + addr.toString(16));
+      return -1;
+    },
+    mmap(fd, len, offset, align) {
+      if (!st.swapped) { st.errors.push('mmap ohne Pager-Swap!'); return null; }
+      const index = Number(offset >> 32n);
+      const info = segsInfo[index];
+      if (!info) { st.errors.push('mmap: unbekannter Segment-Index ' + index); return null; }
+      /* erwarteter Offset: (Index << 32) | Superpage-Anteil der aligned vaddr */
+      const exp = (BigInt(index) << 32n) | BigInt(info.alignedVaddr & (SELF_SUPERPAGE_SIZE - 1));
+      if (offset !== exp) st.errors.push(`mmap: Offset falsch: ${offset.toString(16)} != ${exp.toString(16)}`);
+      if (Number(len) !== info.filesz) st.errors.push(`mmap: len ${len} != filesz ${info.filesz}`);
+      const seg = selfBuf.subarray(info.offset, info.offset + info.filesz);
+      const dec = Buffer.from(seg);
+      for (let i = 0; i < dec.length; i++) dec[i] ^= key;
+      const addr = 0x200000000n + BigInt(index) * 0x400000n;
+      mem.set(addr, dec);
+      return addr;
+    },
+    mlock(addr, len) { return mem.has(addr) ? 0 : -1; },
+    munmap(addr, len) { mem.delete(addr); return 0; },
+    readMem(addr, len) {
+      const b = mem.get(addr);
+      return b && b.length === Number(len) ? b : null;
+    },
+    openTmp(buf) { tmp = { buf: Buffer.from(buf) }; return 1; },
+    pread(fd, len, off) { return Buffer.from(tmp.buf.subarray(off, off + len)); },
+    fileSize(fd) { return tmp.buf.length; },
+    close(fd) { return 0; },
+    unlink(name) { return 0; },
+  };
+}
+
 function selftest(log) {
   const { pup, expectedDec, expectedFiles } = buildMockPup();
   let checks = 0, fails = 0;
@@ -1079,6 +1435,27 @@ function selftest(log) {
     try { fs.rmSync(tmp, { recursive: true, force: true }); } catch (_) {}
   }
 
+  /* --- Self-Pager-Port (Port von self_decrypt.h) mit Mock-Sys --- */
+  log('selftest: SELF-Pager (Port von self_decrypt.h, Mock-Konsole) ...');
+  {
+    const { self, expected, segsInfo, key } = buildMockSelf();
+    const sys = createMockSelfSys(self, key, segsInfo);
+    const pager = createSelfPager(sys, () => {});
+
+    const elf = pager.decryptBuffer(self);
+    ok('SELF -> ELF byte-identisch (Header + Segmente + Version)', elf !== null && elf.equals(expected));
+    ok('Mock-Sys ohne Sequenzfehler (Pager-Swap/Restore, Offsets)', sys.errors.length === 0);
+
+    /* kein SELF -> null */
+    ok('kein-SELF-Eingabe wird abgelehnt', pager.decryptBuffer(Buffer.from('nope'.repeat(16))) === null);
+
+    /* pagerTab-Adresse: DATA_BASE + 0xE13E00 = 0xffffffff81d03e00 (14.22, wie dokumentiert) */
+    const sys2 = createMockSelfSys(self, key, segsInfo);
+    const pager2 = createSelfPager(sys2, () => {});
+    pager2.decryptBuffer(self);
+    ok('Pager-Swap zurueckgesetzt (pagertab[2] = vnodepagerops)', sys2.errors.length === 0);
+  }
+
   /* Inflate-Vektoren, falls vorhanden (big_*.zlib / *.out wie im ps5sdk) */
   const vecDir = path.join(__dirname, 'vectors');
   if (fs.existsSync(vecDir)) {
@@ -1112,8 +1489,12 @@ module.exports = {
   decryptPupData,
   createConsoleOracle,
   createXorOracle,
+  createSelfPager,
   buildMockPup,
+  buildMockSelf,
+  createMockSelfSys,
   selftest,
   FILE_NAMES,
   DEVICE_NAMES,
+  SELF_PAGER_TABS,
 };

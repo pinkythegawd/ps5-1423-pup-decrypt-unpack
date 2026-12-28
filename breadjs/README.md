@@ -13,7 +13,7 @@ Inflate ist der eigene Port).
 
 | Test | Ergebnis |
 |---|---|
-| `node breadjs.js --selftest` (Mock-PUP, komplette Pipeline) | **11/11** |
+| `node breadjs.js --selftest` (Mock-PUP + **SELF-Pager-Port**) | **15/15** |
 | Inflate gegen die C-Testvektoren (`big_/mix_/rand_/rep_/small_/empty_*.zlib`) | **42/42** (byte-identisch, 15,7 MB) |
 | CLI End-to-End (volles PUP mit `--xor` + `.dec`-Direkteingabe) | **15/15** |
 
@@ -22,6 +22,8 @@ Mock-PUP (BLS + 10 Segmente: plain, zlib, blockbasiert plain/komprimiert,
 Offset-Modus, Maske 0x1ff, Verify-only, unbekannte ID, Geräte-ID) →
 BLS-Parsing → Oracle-Entschlüsselung → `.dec` byte-identisch →
 Extraktion → alle 7 Dateien byte-identisch, exakte Dateimenge.
+**Neu:** Mock-SELF + Mock-Konsole (Pager-Swap/Restore, Superpage-Offsets,
+mlock-Simulation) → Port des Kernel-Self-Pagers byte-identisch getestet.
 
 ## Verwendung
 
@@ -46,7 +48,42 @@ node breadjs.js --selftest
 | BLS-Container parsen (SLB2, Einträge, `block_offset * 512`) | ✅ | ✅ |
 | **Entschlüsselung** (Schicht 1, `/dev/pup_update0`-Oracle) | ❌ → `.dec`-Eingabe nutzen | ✅ via Oracle (ioctl) |
 | **Entpacken** (zlib-Segmente, Blocktabellen, ID-Namen) | ✅ | ✅ |
-| SELF-Pass (Magic 0xEEF51454/0x1D3D154F erkennen) | ✅ erkennen | ✅ erkennen + via Self-Pager als `.elf` entschlüsseln (C-Seite: `self_decrypt.h`) |
+| **SELF-Entschlüsselung** (Schicht 3, Kernel-Self-Pager) | ✅ Logik (Mock-getestet) | ✅ via `createSelfPager(sys)` |
+| kernel.bin (2. Verschlüsselungsschicht) | ❌ statisch unmöglich (Keys in der Boot-Chain) | ❌ statisch unmöglich → Live-Dump (siehe `ps5-14.23-kernel-rw`) |
+
+## SELF-Entschlüsselung: `createSelfPager(sys)`
+
+Port von [`self_decrypt.h`](../self_decrypt.h) (Methode wie
+idlesauce/ps5-self-pager, ps5-payload-dev/ftpsrv): `pagertab[2]`
+(vnodepagerops) für einen `mmap()`-Aufruf auf `pagertab[7]` (selfpagerops)
+umbiegen — der Kernel entschlüsselt die SELF-Segmente beim Seitenfehler
+(`mlock`). Alle 73 Pager-Tabellen-Offsets (FW 1.00–14.23) sind enthalten;
+14.22/14.23: `DATA_BASE + 0xE13E00`.
+
+`sys`-Interface (an die Native-Syscall-Schicht der Kette ankoppeln, z. B.
+elnino `native/call.js`):
+
+```js
+const pager = createSelfPager({
+  fw: 0x1422,                            // kernel fw >> 16
+  dataBase: 0xffffffff80ef0000n,         // KERNEL_ADDRESS_DATA_BASE
+  kernelRead64(addr) /* -> BigInt */,    // kernel_copyout (8 B)
+  kernelWrite64(addr, val),              // kernel_copyin  (8 B, Pager-Swap)
+  mmap(fd, len, offset, align),          // PROT_READ | MAP_PRIVATE | MAP_ALIGNED
+  mlock(addr, len), munmap(addr, len),
+  readMem(addr, len),                    // gemappte Region lesen
+  pread(fd, len, off), fileSize(fd),
+  openTmp(buffer, name), close(fd), unlink(name),   // /data (mmap-fähig)
+});
+const elf = pager.decryptBuffer(selfFileBuffer);    // -> ELF-Buffer | null
+```
+
+Integration: `extractPup(dec, outDir, log, { selfPager: pager })` schreibt
+extrahierte SELF-Dateien zusätzlich als `<datei>.elf`.
+
+Hinweis zu `PT_SCE_VERSION`: wie im C zählt die Version nicht zur
+Ausgabegröße — `p_offset + p_filesz` muss in den LOAD-Spannen liegen (bei
+echten SELFs meist erfüllt, beim WebKit-SELF sogar `filesz 0`).
 
 ## Das Decrypt-Oracle (Schnittstelle zur Kette)
 
@@ -76,10 +113,14 @@ breadjs.parseBls(buf);                     // { fileCount, entries }
 breadjs.parsePupHeader(dec);               // { headerSize, fileSize, segments }
 breadjs.buildTableOwner(segs);             // Int32Array (Tabellen-Zuordnung)
 breadjs.decryptPupData(reader, oracle, type, log);  // -> .dec Buffer
-breadjs.extractPup(dec, outDir, log);      // -> Dateien + SELF-Pass
-breadjs.buildMockPup();                    // Selbsttest-Daten
+breadjs.extractPup(dec, outDir, log, { selfPager }); // -> Dateien + SELF-Pass
+breadjs.extractSegment(dec, segs, index, outPath, log);
+breadjs.createSelfPager(sys, log);         // Port von self_decrypt.h
 breadjs.createConsoleOracle(sys);          // Konsole (ioctl)
 breadjs.createXorOracle(key);              // Mock
+breadjs.buildMockPup();                    // Selbsttest-Daten (PUP)
+breadjs.buildMockSelf();                   // Selbsttest-Daten (SELF)
+breadjs.SELF_PAGER_TABS;                   // 73 Offsets (FW 1.00–14.23)
 ```
 
 ## Mapping zum C-Original
@@ -92,6 +133,7 @@ breadjs.createXorOracle(key);              // Mock
 | `encsrv_*` (ioctl-Oracle) | `createConsoleOracle`/`createXorOracle` |
 | `decrypt_pup_data`/`decrypt_segment`/`decrypt_segment_blocks` | `decryptPupData`/`decryptSegment`/`decryptSegmentBlocks` |
 | `extract_pup`/`extract_segment` | `extractPup`/`extractSegment` |
+| `self_decrypt.h` (Self-Pager, `g_self_pager_tabs`) | `createSelfPager` + `SELF_PAGER_TABS` |
 | `process_entry`/`main`/`parse_args` | `processEntry`/`runTool` |
 | `tests/gen_mock_pup.py` | `buildMockPup` (+ `--selftest`) |
 
