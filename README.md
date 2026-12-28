@@ -47,6 +47,7 @@ with no separate PC tool and no keys in the payload:
 - [On-console flow](#on-console-flow)
 - [Kernel-only payload](#kernel-only-payload)
 - [SELF decryption](#self-decryption)
+- [Jailbreak-Kette (13.60–14.42)](#jailbreak-kette-1360–14.42)
 - [Preparation](#preparation)
 - [Build & send](#build--send)
 - [Output on the USB stick](#output-on-the-usb-stick)
@@ -379,6 +380,10 @@ compile_test.bat                  rem builds both PS5 ELFs (native clang or WSL 
 compile_test_extract.bat          rem builds tests\bin\*.exe with MSVC
 python tests\run_mock_test.py     rem end-to-end mock test, byte-exact compare
 ```
+
+## Jailbreak-Kette (13.60–14.42)
+
+Die komplette Exploit-Kette für Firmware 13.60 bis 14.42 (13.60: Userland + Relapse-Kernel + Jailbreak + ELF-Loader; 14.00–14.42: WebKit CSSSegmentedFontFace::fontRanges-UAF-Kette) ist dokumentiert in [JAILLBREAK_CHAIN.md](JAILLBREAK_CHAIN.md) – inklusive der Offsets, die gegen die hier aus dem PUP extrahierten WebKit-ELF verifiziert wurden.
 
 ## Troubleshooting
 

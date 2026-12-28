@@ -239,3 +239,6 @@ tatsächlich funktioniert.
 - [seregonwar/zftpd](https://github.com/seregonwar/zftpd) v1.7.2 –
   SELF-Entschlüsselung für 14.00–14.23, Pager-Tabelle
 - [psdevwiki PS5 Magics / Keys](https://www.psdevwiki.com/ps5/Magics)
+
+
+Siehe auch: [JAILLBREAK_CHAIN.md](JAILLBREAK_CHAIN.md) – komplette Jailbreak-/Exploit-Kette (13.60–14.42) mit Offsets gegen die hier extrahierten WebKit-ELF.
