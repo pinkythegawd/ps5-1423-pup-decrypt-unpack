@@ -260,6 +260,58 @@ getrandom 588 @ `0x1B170`.
 14.22-lk-Werte** statt der Tabellenwerte aus Galberik — inklusive
 `lk_errno`/`lk_notify`-Bestätigung und vollständiger Syscall-Nummer/RVA-Tabelle.
 
+## Hypervisor-Region aus dem 14.22-Livedump (28.12.2026)
+
+**Quelle:** `kdump-1422\bss.bin` — die `vm_phys_segs`-Tabelle aus dem echten
+Runtime-BSS des 14.22-Kernels (Livedump via `kernel_copyout`), VA
+`0xffffffff8392d9a0`. Das war der Schlüssel zur physischen Speicherkarte.
+
+### Physische Speicherkarte des 14.22-Kernels
+
+| Region (phys) | Größe | Status | Kandidat für |
+|---|---:|---|---|
+| `0x00040000-0x0006C000` | 0,17 MB | Kernel | — |
+| `0x0006C000-0x00100000` | 0,58 MB | **LOCH** | BIOS/Boot-Chain |
+| `0x00100000-0x01000000` | 15 MB | Kernel | — |
+| `0x01000000-0x34C00000` | 828 MB | Kernel | — |
+| `0x34C00000-0x60C00000` | **704 MB** | **LOCH** | GPU-Verwaltung/EMC |
+| `0x60C00000-0x64000000` | 52 MB | Kernel | — |
+| **`0x64000000-0x6482C000`** | **8,17 MB** | **LOCH** | **🔥 HV (primär)** |
+| `0x6482C000-0x7A200000` | 346 MB | Kernel | — |
+| `0x7A200000-0x7F800000` | 86 MB | **LOCH** | Aeolia/EMC |
+| `0x7F800000-0x7F9D0000` | 1,8 MB | Kernel | — |
+| `0x7F9D0000-0x47F200000` | **16 GB** | **GPU/Games** | GDDR6 |
+| `0x47F200000-0x47F2E8000` | 0,9 MB | Kernel-Insel | bei 16-GB-Grenze |
+
+**Kernel sieht nur 1,2 GB** von ~16 GB GDDR6 — der Rest ist GPU/Games + reservierte
+Löcher.
+
+### HV-Kandidaten (priorisiert)
+
+1. **`0x64000000-0x6482C000` (8,17 MB)** — liegt zwischen Kernel-Segmenten;
+   Größe passt exakt zu HV-Code (VMRUN etc.) + NPT-Tabellen + Strukturen
+2. `0x7A200000-0x7F800000` (86 MB) — Aeolia/EMC/Sicherheitsprozessor
+3. `0x34C00000-0x60C00000` (704 MB) — GPU-Verwaltung/EMC gemischt
+
+### Bonus: NPTXO ist abschaltbar
+
+Der Execute-Only-Schutz (XOM/NPT XO) ist über **DIP-Switch 161** steuerbar
+(`dipsw(161) == 0 NPTXO Path Enabled` im Boot-Log). Das bestätigt: HV-Schutz
+ist ein Software-Schalter — eure GPU-DMA-Primitive (POC 12) kann ihn umgehen.
+
+### Der Weg zum HV (und damit zum kompletten kernel.bin-Paket)
+
+```
+VMRUN-SVM-Signaturen (0F 01 C4) in der 8,17-MB-Region scannen
+  → PM4-DMA-Paket über stale GPU PTE (POC 12, bestätigt auf 14.00)
+  → 16-KB-Blöcke lesen, nach VMRUN/VMSAVE/VMLOAD/NPT-PTE/jmp rcx;ret filtern
+  → wenn Treffer: komplette Region dumpen
+  → HV-Image + Kernel-Image (kdump) = das komplette kernel.bin-Paket
+```
+
+Konkrete Sonden: `V14.00-v14.23-Research/probes/phase38_hv_regions/`
+(Lua-Fragmente für eure Phase-30-Infrastruktur + `hv_regions.json`).
+
 ## Referenzen im Repo
 
 - [`README.md`](README.md) – PUP-Decrypt + Unpack, CLI, Hardware-Tests.
