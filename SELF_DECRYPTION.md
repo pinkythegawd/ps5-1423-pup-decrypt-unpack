@@ -223,6 +223,117 @@ passender Firmware die PUP-Segmente über den Oracle entschlüsseln (und die
 SELF-Dateien über den Kernel-Self-Pager, Schicht 3) – ist der Weg, der
 tatsächlich funktioniert.
 
+## Schicht 4 komplett + WebKit-SELF-Entschlüsselung (28.12.2026, abends)
+
+**Was noch fehlte:** Der Hardware-Lauf von heute hatte als SELF nur
+`2_updatemode.self` entschlüsselt. Die WebKit-Komponenten des 14.22-Systems
+fehlten, weil
+
+1. sie **nicht direkt im PUP** liegen, sondern in den exFAT-System-Images
+   `dev/515_ssd0.system_b` (system) und `dev/516_ssd0.system_ex_b`
+   (system_ex) — Schicht 4 —, und
+2. sie dort **ebenfalls SELF-verschlüsselt** sind (Schicht 3).
+
+**Wie beide Lücken geschlossen wurden:**
+
+1. **Vollständige Entpackung beider PUP-Einträge liegt vor**
+   (`PS5UPDATE1.PUP`, `PS5UPDATE2.PUP`) inklusive **aller Blocktabellen**
+   (`tables/*_for_*.img`) und `unknown/263.img` — siehe Inventar unten.
+   Damit sind „Inflate failed for block 0“-Fehler tabellenloser
+   Entpacker-Läufe lösbar: die Blocktabellen (`flags & 0x800`) gehören
+   neben die Images.
+2. **Entschlüsselung auf der Konsole:** die WebKit-SELFs wurden über den
+   Kernel-Self-Pager (identische Methode wie Schicht 3, hier via ftpsrv
+   auf FTP 2121) entschlüsselt bezogen:
+   `curl -sS ftp://<PS5-IP>:2121/system_ex/common_ex/lib/libSceNKWebKit.sprx -o libSceNKWebKit.elf`.
+3. **Verifikation gegen das PUP-Image:** Header + Programm-Header der
+   gelieferten ELFs sind **byteidentisch** mit den SELF-Headern aus dem
+   14.22-Image (Provenienz 14.22), Segmentgrößen entsprechen exakt den
+   `dec_size`-Einträgen der SELF-Einträge, keine Lücken/Overlaps zwischen
+   Segmenten, Dateigröße = `max(p_offset + p_filesz)`.
+
+### Die vier entschlüsselten WebKit/System-ELFs (14.22, Build „Neko.1420“)
+
+| ELF | Größe | Quelle im Image |
+|---|---:|---|
+| `libSceNKWebKit.elf` | 60.177.688 | `system_ex/common_ex/lib/libSceNKWebKit.sprx` (26.104.802 B) |
+| `libSceNKWeb.elf` | 1.914.816 | `system_ex/common_ex/lib/libSceNKWeb.sprx` (1.029.477 B) |
+| `libScePosixForWebKit.elf` | 78.876 | `system_ex/common_ex/lib/libScePosixForWebKit.sprx` (16.609 B) |
+| `libSceAcm.elf` | 104.996 | `system/common/lib/libSceAcm.sprx` (33.471 B) |
+
+SHA-256 (vollständig):
+
+```
+f38cb2da818f9ae7c07219d83cefe892f58ff8742191af429c0419ef3fd9b87f  libSceNKWebKit.elf
+be153e530b192a2c87e077bfa7760b27fd964b89830c5ca9e7f2312ffc6e27f1  libSceNKWeb.elf
+e7b0496ad81115f8f8df86b331170c1883af18f7ab7be558971425f9d1f5ccbd  libScePosixForWebKit.elf
+e9c470241f51d0a56cef4b6477e58ee105decc0f381a866e7536abe1e3b4c9d5  libSceAcm.elf
+```
+
+Statische Analyse (Code-Entropie 6,2–6,6, Build-Pfade
+`D:/jenkinsjob/Neko.1420.PPR.Dist/neko/…`, 86.562 Funktionsstarts aus
+`.eh_frame_hdr`, 183.098 Strings mit vaddr, vollständiger Gadget-Scan)
+und die byteverifizierten 14.22-Gadget-Offsets (`pop rdi; ret` @
+`0x288B2`, Stack-Pivot @ `0x2AB5C5E` u. a.) sind in
+[`JAILLBREAK_CHAIN.md`](JAILLBREAK_CHAIN.md) dokumentiert.
+
+### Inventar: vollständige Entpackung beider PUP-Einträge
+
+| Datei | Größe | Hinweis |
+|---|---:|---|
+| `5_kernel.bin` | 32.699.392 | opak (2. Verschlüsselungsschicht, Magic `0x98BD6337`) |
+| `dev/513_wlanbt.bin` | 1.433.600 | WLAN/BT-Firmware (Schicht 5) |
+| `dev/515_ssd0.system_b` | 479.789.056 | exFAT, 771 Dateien (davon 340 SELF) |
+| `dev/516_ssd0.system_ex_b` | 1.211.760.640 | exFAT, 2.482 Dateien (davon 303 SELF) |
+| `dev/519_ssd0.preinst` | 146.735.104 | exFAT, 44 Dateien |
+| `tables/28_for_513.img` | 120 | Blocktabelle für 513 |
+| `tables/30_for_515.img` | 36.640 | Blocktabelle für 515 |
+| `tables/32_for_516.img` | 92.480 | Blocktabelle für 516 |
+| `tables/10_for_519.img` | 22.400 | Blocktabelle für 519 |
+| `unknown/263.img` | 442.464 | ID 0x107 |
+
+SHA-256 (vollständig):
+
+```
+f72c6b0dcff3b00d4c1dafa7f8754dddf4313a3e5b45f42c9c7a61bb038a217d  5_kernel.bin
+0dfdcc4f0a7413ab4e0e9b49fb07ed290c0fb7a893a6b653c035e2ac01a9a0ff  unknown/263.img
+96a1228c749212a446305df87a73e2e0d4610501509fd88f896b4ce935913035  tables/30_for_515.img
+0ed99b545f95aff5eac5365f86ec3ac7ff25aa79fcc3780f190a3aa19fe39aa7  tables/32_for_516.img
+5fbc388c48ac07f17bf3bf571223e87b0c6a953fd962d7d060efbebbe4cf8784  tables/10_for_519.img
+7a79db242d0652be2d7a3087d44dc2aba37d1b10a8f07d35c658a3f141bc5298  tables/28_for_513.img
+```
+
+### Bekannte Einschränkung (unverändert)
+
+`sha256(ELF) ≠ self_exinfo.digest` bei **allen** 14.22-SELFs — die
+abschließende `PT_NOTE` (72 Byte, Nullen) wird im SELF-Container nicht
+mitgespeichert; der Digest gilt der Original-ELF inkl. dieser Bytes. Das
+ist **kein Entschlüsselungsfehler** (Header-, Segment- und
+Gadget-Verifikation bestätigen die Ausgabe), sondern eine systematische
+Eigenschaft des SELF-Formats. `kernel.bin` bleibt opak (zweite
+Verschlüsselungsschicht im Kernel-Image selbst, Entropie 8,00).
+
+### Datei-Kataloge der System-Images
+
+[`catalogs/515_ssd0.system_b.txt`](catalogs/515_ssd0.system_b.txt) (771
+Dateien) und
+[`catalogs/516_ssd0.system_ex_b.txt`](catalogs/516_ssd0.system_ex_b.txt)
+(2.482 Dateien). Auszüge:
+
+- `system/common/lib`: `libkernel.sprx` (202.463), `libkernel_sys.sprx`
+  (217.061), **`libkernel_web.sprx` (215.350)**, `libSceNet.sprx`
+  (137.352), `libSceNetCtl.sprx` (17.689), `libSceLibcInternal.sprx`
+  (924.507), `libSceZlib.sprx` (6.096)
+- `system_ex/common_ex/lib`: `libSceNKWebKit.sprx` (26.104.802),
+  `libSceNKWebKitRequirements.sprx` (1.458.478), `libSceNKWeb.sprx`
+  (1.029.477), `libSceNKWebCdlgInjectedBundle.sprx` (10.802),
+  `libScePosixForWebKit.sprx` (16.609)
+
+→ Damit liegen `libkernel_web.sprx` und `libSceNet.sprx` der
+**14.22-Familie** im Image — die Syscall-Stub-RVAs für die ROP-Kette
+(Stufe „Native/ROP“) können daraus gezogen werden, ohne 13.60-Module
+ersetzen zu müssen.
+
 ## Öffentliche Referenzen
 
 - [idlesauce/ps5-self-pager](https://github.com/idlesauce/ps5-self-pager) –

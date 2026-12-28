@@ -196,6 +196,28 @@ entschlüsselten ELF weicht vom `self_exinfo.digest` ab, weil die
 Trailing-72-Byte-PT_NOTE nicht im SELF-Container gespeichert ist.
 Kein Fehler der Entschlüsselung.
 
+## Quellen im 14.22-Image (Kataloge)
+
+Vollständige exFAT-Kataloge: [`catalogs/`](catalogs/). Relevante Module:
+
+| Modul (sprx) | Größe | Pfad im Image |
+|---|---:|---|
+| `libSceNKWebKit.sprx` | 26.104.802 | `system_ex/common_ex/lib/` |
+| `libSceNKWebKitRequirements.sprx` | 1.458.478 | `system_ex/common_ex/lib/` |
+| `libSceNKWeb.sprx` | 1.029.477 | `system_ex/common_ex/lib/` |
+| `libSceNKWebCdlgInjectedBundle.sprx` | 10.802 | `system_ex/common_ex/lib/` |
+| `libScePosixForWebKit.sprx` | 16.609 | `system_ex/common_ex/lib/` |
+| `libkernel.sprx` | 202.463 | `system/common/lib/` |
+| `libkernel_sys.sprx` | 217.061 | `system/common/lib/` |
+| **`libkernel_web.sprx`** | 215.350 | `system/common/lib/` |
+| `libSceNet.sprx` | 137.352 | `system/common/lib/` |
+| `libSceNetCtl.sprx` | 17.689 | `system/common/lib/` |
+| `libSceLibcInternal.sprx` | 924.507 | `system/common/lib/` |
+
+`libkernel_web.sprx` (WebContent) liefert die `lk_*`-Offsets
+(Syscall-Stubs) für die 14.22-ROP-Kette — gleiche FW-Familie, kein
+13.60-Ersatz nötig.
+
 ## Referenzen im Repo
 
 - [`README.md`](README.md) – PUP-Decrypt + Unpack, CLI, Hardware-Tests.

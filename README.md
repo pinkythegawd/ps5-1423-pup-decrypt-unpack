@@ -190,6 +190,41 @@ Notes:
   is removed afterwards.
 - The original encrypted file stays untouched; only `<file>.elf` is added.
 
+### WebKit system SELFs (system images, 28.12.2026)
+
+The PUP itself contains only `updatemode.self` as SELF. The 14.22 WebKit
+stack lives inside the exFAT system images (`516_ssd0.system_ex_b`,
+`515_ssd0.system_b` — layer 4) and is SELF-encrypted there as well. Both
+gaps are closed now:
+
+1. **Full unpack of both PUP entries is available** — including all block
+   tables (`28_for_513.img`, `30_for_515.img`, `32_for_516.img`,
+   `10_for_519.img`, …) and `unknown/263.img`; see
+   [SELF_DECRYPTION.md](SELF_DECRYPTION.md) for the complete inventory.
+2. **On-console decryption of the WebKit SELFs** with the same kernel
+   self-pager as above (served decrypted through ftpsrv, FTP port 2121:
+   `curl ftp://<ps5>:2121/system_ex/common_ex/lib/<name>.sprx`), then
+   verified against the SELF files from the PUP image.
+
+| ELF (decrypted) | Size | SHA-256 | Source (system image) |
+|---|---:|---|---|
+| `libSceNKWebKit.elf` | 60,177,688 | `f38cb2da…d9b87f` | `common_ex/lib/libSceNKWebKit.sprx` (26,104,802 B) |
+| `libSceNKWeb.elf` | 1,914,816 | `be153e53…c6e27f1` | `common_ex/lib/libSceNKWeb.sprx` (1,029,477 B) |
+| `libScePosixForWebKit.elf` | 78,876 | `e7b0496a…1f5ccbd` | `common_ex/lib/libScePosixForWebKit.sprx` (16,609 B) |
+| `libSceAcm.elf` | 104,996 | `e9c47024…b4c9d5` | `common/lib/libSceAcm.sprx` (33,471 B) |
+
+Verification: ELF header + program headers **byte-identical** with the
+SELF from the 14.22 PUP image; segment sizes match the SELF `dec_size`
+entries; no gaps/overlaps; 86,562 function starts from `.eh_frame_hdr`;
+ROP gadget offsets byte-verified (`pop rdi; ret` @ `0x288B2`, stack
+pivot @ `0x2AB5C5E`). Known limitation: `sha256(ELF) != self_exinfo.digest`
+for **every** 14.22 SELF (the trailing 72-byte `PT_NOTE` is not stored in
+the SELF container) — systematic, not a decryption failure.
+
+File catalogs of both system images: [`catalogs/`](catalogs/) — including
+`libkernel_web.sprx` (215,350 B) and `libSceNet.sprx` (137,352 B) in
+`common/lib/`, i.e. the 14.22 syscall-stub sources for the ROP chain.
+
 Full analysis (all layers, what is still encrypted, tools and references):
 [`SELF_DECRYPTION.md`](SELF_DECRYPTION.md).
 
