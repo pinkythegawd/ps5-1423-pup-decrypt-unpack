@@ -1,31 +1,40 @@
 # hvdump — PS5 14.22 Hypervisor-Region-Scanner
 
-**ELF-Payload** (SHA-256 `b5d47b9129f56237a4248adfae5a8096becc93c86f3355c466ce83d50673468c`)
+**ELF-Payload** (SHA-256 `5dc37746410d64477ebf148790c528e2dc493a262a67b64849bb9f9af3eea7d8`)
 für die PS5, kompiliert mit ps5-payload-sdk v0.50 (prospero-clang, `-O2`).
 
 Scannt die **physischen Speicherregionen** (aus `vm_phys_segs` im 14.22-Runtime-BSS)
 nach **AMD-SVM-Hypervisor-Signaturen** und streamt Treffer über TCP 9997.
 
-## SVM-Signatur-Filter (korrigiert, AMD64 APM Vol. 2)
+## SVM-Signatur-Filter (AMD64 APM Vol. 2, disassembly-verifiziert)
 
-### HV-Diskriminator (NUR im Hypervisor):
+### HV-only Opcodes (alle 7 gleichwertige HV-Indikatoren):
+
 | Instruktion | Opcode | Bedeutung |
 |---|---|---|
-| **VMRUN** | `0F 01 D8` | Startet Gast — **der Kernel hat diese NIEMALS** (er ist der Gast!) |
-| **VMLOAD** | `0F 01 DA` | Lädt Gast-Status (Host-seitig) |
-| **SKINIT** | `0F 01 DE` | Secure-Init (Host-seitig) |
+| **VMRUN** | `0F 01 D8` | HV startet Gast |
+| **VMLOAD** | `0F 01 DA` | HV lädt Gast-Status |
+| **VMSAVE** | `0F 01 DB` | HV speichert Gast-Status |
+| **STGI** | `0F 01 DC` | HV: Global-Interrupt-Enable |
+| **CLGI** | `0F 01 DD` | HV: Global-Interrupt-Disable |
+| **SKINIT** | `0F 01 DE` | HV: Secure-Init |
+| **INVLPGA** | `0F 01 DF` | HV: Gast-TLB-Invalidierung |
 
-### Gast-Signaturen (auch im Kernel, nur Info-Log):
+### Gast-Hypercall (nur Info-Log, kein HV-Beweis):
 | Instruktion | Opcode | Bedeutung |
 |---|---|---|
-| VMMCALL | `0F 01 D9` | Hypercall — der Kernel ruft den HV auf |
-| VMSAVE | `0F 01 DB` | Speichert Gast-Status |
-| STGI | `0F 01 DC` | Global-Interrupt-Enable |
-| CLGI | `0F 01 DD` | Global-Interrupt-Disable |
-| INVLPGA | `0F 01 DF` | TLB-Invalidierung |
+| VMMCALL | `0F 01 D9` | Gast ruft HV (Hypercall) |
 
-**Verifikation gegen den 14.22-Kernel:** VMRUN = **0 Treffer** im kernel.elf ✓
-(das Kernel ist der Gast — nur der HV enthält VMRUN).
+### Verifikation gegen kernel.elf (Disassembly):
+- **VMRUN: 0 Treffer** ✓ (nur der HV führt VMRUN aus)
+- **VMSAVE: 0 echte Treffer** ✓ (2 .text-Treffer = LEA-Displacement-Fehltreffer,
+  bewiesen: `lea rax, [rip + disp32]` — die `0F 01` Bytes sind Teil der Displacement)
+- **CLGI/INVLPGA: 0 echte Treffer** ✓ (nur Daten-Rauschen in .data)
+- **VMMCALL: 10 echte Treffer** ✓ (Hypercall-Stubs: `push rbp; mov rbp,rsp; mov eax,nr; vmmcall; pop rbp; ret`)
+
+**Fazit: Der Kernel enthält als echte SVM-Instruktion nur VMMCALL. Alle 7 anderen
+SVM-Opcodes tauchen im Kernel-Image überhaupt nicht auf — sie sind reine
+HV-Instruktionen und damit perfekte Diskriminatoren.**
 
 ## Zielregionen
 

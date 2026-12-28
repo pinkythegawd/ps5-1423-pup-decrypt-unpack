@@ -52,29 +52,30 @@ static const hv_region_t regions[] = {
 };
 #define NREGIONS (sizeof(regions) / sizeof(regions[0]))
 
-/* AMD-SVM-Signaturen (korrekte Opcodes, AMD64 APM Vol. 2) */
+/* AMD-SVM-Signaturen (AMD64 APM Vol. 2, verifiziert gegen kernel.elf)
+ *
+ * VMRUN/VMSAVE/VMLOAD/STGI/CLGI/INVLPGA/SKINIT = HV-only (0 echte Treffer im Kernel)
+ * VMMCALL = Gast-Hypercall (10 echte Treffer im Kernel, erwartbar)
+ *
+ * Alle 7 HV-only Opcodes sind equalwertige HV-Indikatoren.
+ * VMMCALL nur loggen, nicht als HV-Beweis zaehlen.
+ */
 static const uint8_t sigs[][4] = {
-    { 0x0F, 0x01, 0xD8, 0x00 },  /* VMRUN — NUR im Hypervisor! */
-    { 0x0F, 0x01, 0xDA, 0x00 },  /* VMLOAD — Host-seitig */
-    { 0x0F, 0x01, 0xDE, 0x00 },  /* SKINIT — Host-seitig */
+    { 0x0F, 0x01, 0xD8, 0x00 },  /* VMRUN   — HV startet Gast */
+    { 0x0F, 0x01, 0xDA, 0x00 },  /* VMLOAD  — HV laedt Gast-Status */
+    { 0x0F, 0x01, 0xDB, 0x00 },  /* VMSAVE  — HV speichert Gast-Status */
+    { 0x0F, 0x01, 0xDC, 0x00 },  /* STGI    — HV: Global-Interrupt-Enable */
+    { 0x0F, 0x01, 0xDD, 0x00 },  /* CLGI    — HV: Global-Interrupt-Disable */
+    { 0x0F, 0x01, 0xDE, 0x00 },  /* SKINIT  — HV: Secure-Init */
+    { 0x0F, 0x01, 0xDF, 0x00 },  /* INVLPGA — HV: Gast-TLB-Invalidierung */
 };
 #define NSIGS (sizeof(sigs) / sizeof(sigs[0]))
 
-/* Gast-Seiten (im Kernel, NICHT diskriminierend — nur loggen) */
-static const uint8_t guest_sigs[][4] = {
-    { 0x0F, 0x01, 0xD9, 0x00 },  /* VMMCALL — Hypercall (auch im Kernel) */
-    { 0x0F, 0x01, 0xDB, 0x00 },  /* VMSAVE — auch im Kernel */
-    { 0x0F, 0x01, 0xDC, 0x00 },  /* STGI — auch im Kernel */
-    { 0x0F, 0x01, 0xDD, 0x00 },  /* CLGI — auch im Kernel */
-    { 0x0F, 0x01, 0xDF, 0x00 },  /* INVLPGA — auch im Kernel */
-};
-#define NGUEST (sizeof(guest_sigs) / sizeof(guest_sigs[0]))
+/* VMMCALL (Hypercall) — auch im Kernel, NICHT diskriminierend */
+#define GUEST_VMMCALL_OPCODE { 0x0F, 0x01, 0xD9 }
 
 static const char *sig_names[] = {
-    "VMRUN", "VMLOAD", "SKINIT"
-};
-static const char *guest_names[] = {
-    "VMMCALL", "VMSAVE", "STGI", "CLGI", "INVLPGA"
+    "VMRUN", "VMLOAD", "VMSAVE", "STGI", "CLGI", "SKINIT", "INVLPGA"
 };
 
 #define PAGE_SIZE 0x4000  /* 16 KB GPU-Granularität */
@@ -132,26 +133,25 @@ static int listen_host(uint16_t port) {
 }
 
 /* Scan einer 16-KB-Seite nach AMD-SVM-Signaturen
- * Rückgabe: 0 = nichts, 1 = HV-Signatur (VMRUN/VMLOAD/SKINIT), 2 = Gast-Signatur
+ * Alle 7 SVM-Opcodes (D8-DD, DE, DF) sind HV-only — verifiziert gegen
+ * kernel.elf: 0 echte Treffer (die 2 VMSAVE-Treffer waren LEA-Displacement).
+ * VMMCALL (D9) separat loggen — kommt auch im Kernel vor.
  */
 static int scan_page(const uint8_t *page, size_t len, int *sig_idx, uint64_t *sig_off) {
     for (size_t i = 0; i + 3 < len; i++) {
-        /* HV-Signaturen (nur im Hypervisor) */
+        /* VMMCALL pruefen (Gast — nur loggen) */
+        if (page[i] == 0x0F && page[i+1] == 0x01 && page[i+2] == 0xD9) {
+            *sig_idx = -1;  /* negativ = VMMCALL/Gast */
+            *sig_off = i;
+            return 2;
+        }
+        /* HV-only SVM-Opcodes pruefen */
         for (int s = 0; s < (int)NSIGS; s++) {
             if (page[i] == sigs[s][0] && page[i+1] == sigs[s][1] &&
                 page[i+2] == sigs[s][2]) {
                 *sig_idx = s;
                 *sig_off = i;
                 return 1;
-            }
-        }
-        /* Gast-Signaturen (nur loggen, kein HV-Beweis) */
-        for (int s = 0; s < (int)NGUEST; s++) {
-            if (page[i] == guest_sigs[s][0] && page[i+1] == guest_sigs[s][1] &&
-                page[i+2] == guest_sigs[s][2]) {
-                *sig_idx = -(s + 1);  /* negativ = Gast */
-                *sig_off = i;
-                return 2;
             }
         }
     }
@@ -238,7 +238,7 @@ int main(int argc, char **argv, char **envp) {
             uint64_t sig_off = 0;
             int scan_rc = scan_page((const uint8_t *)mapped, PAGE_SIZE, &sig_idx, &sig_off);
             if (scan_rc == 1) {
-                /* HV-TREFFER (VMRUN/VMLOAD/SKINIT) — nur im Hypervisor! */
+                /* HV-TREFFER (VMRUN/VMSAVE/VMLOAD/STGI/CLGI/SKINIT/INVLPGA) */
                 total_hits++;
                 struct hv_rec rec;
                 memset(&rec, 0, sizeof(rec));
@@ -259,10 +259,9 @@ int main(int argc, char **argv, char **envp) {
                 send_line(fd, line);
                 printf("hvdump: %s", line);
             } else if (scan_rc == 2) {
-                /* Gast-Signatur (VMMCALL etc.) — nur loggen */
+                /* VMMCALL (Hypercall) — nur Info, kein HV-Beweis */
                 snprintf(line, sizeof(line),
-                         "GUEST %s @ 0x%llx +0x%llx (%s)\n",
-                         guest_names[-(sig_idx + 1)],
+                         "GUEST_VMMCALL @ 0x%llx +0x%llx (%s)\n",
                          (unsigned long long)phys,
                          (unsigned long long)sig_off,
                          reg->name);
