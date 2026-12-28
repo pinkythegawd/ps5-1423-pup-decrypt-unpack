@@ -18,6 +18,11 @@
  *
  * Requires elevated privileges on the console (kstuff-ng / root).
  * Contains no Sony binaries, keys or firmware files.
+ *
+ * Build with -DKERNEL_ONLY=1 ("make kernel") to compile the fused
+ * kernel.bin-only payload from kernel_only.h instead: it decrypts/verifies
+ * the inner PUP header, extracts only segment ID 5 without writing a .dec
+ * file, then runs the SELF pass to produce kernel.bin.elf.
  */
 #include <errno.h>
 #include <fcntl.h>
@@ -53,14 +58,39 @@
 #ifndef PUP_DEVICE
 #define PUP_DEVICE      "/dev/pup_update0"
 #endif
+#ifndef KERNEL_ONLY
+#define KERNEL_ONLY     0       /* 1 = only unpack + decrypt kernel.bin */
+#endif
 #ifndef DEC_DIR
 #define DEC_DIR         "/mnt/usb0"      /* location of the <entry>.dec intermediate file */
 #endif
+#ifndef KERNEL_OUT_DIR
+#define KERNEL_OUT_DIR  "/mnt/usb0/pup_kernel"
+#endif
+
 #define BLS_HEADER_SIZE 0x400u
 #define BUF_ALIGN       0x4000u
 #ifndef KEEP_DEC
 #define KEEP_DEC        1       /* 0 = delete the .dec intermediate file after success */
 #endif
+
+/* Runtime configuration. Defaults come from the compile-time defines above;
+ * they can be overridden with command-line arguments (see parse_args()). */
+typedef struct {
+  const char *input_pup;
+  const char *output_root;
+  const char *dec_dir;
+  const char *pup_device;
+  const char *log_path_usb;
+  const char *log_path_data;
+  const char *kernel_out_dir;
+  int         verbose;
+} tool_config;
+
+static tool_config g_cfg = {
+  INPUT_PUP, OUTPUT_ROOT, DEC_DIR, PUP_DEVICE,
+  LOG_PATH_USB, LOG_PATH_DATA, KERNEL_OUT_DIR, 0
+};
 
 static int log_fd_usb = -1, log_fd_data = -1;
 
@@ -72,13 +102,18 @@ static void plog(const char *fmt, ...) {
   va_end(ap);
   if (n < 0) return;
   if (n >= (int)sizeof(buf)) n = (int)sizeof(buf) - 1;
+  if (g_cfg.verbose) {
+    fwrite(buf, 1, (size_t)n, stderr);
+    if (n == 0 || buf[n - 1] != '\n') fputc('\n', stderr);
+  }
   if (log_fd_usb >= 0) { write(log_fd_usb, buf, (size_t)n); fsync(log_fd_usb); }
   if (log_fd_data >= 0) { write(log_fd_data, buf, (size_t)n); }
-  if (n == 0 || buf[n - 1] != '\n') {
+  int need_nl = (n == 0 || buf[n - 1] != '\n');
+  if (need_nl) {
     if (log_fd_usb >= 0) write(log_fd_usb, "\n", 1);
     if (log_fd_data >= 0) write(log_fd_data, "\n", 1);
   }
-  klog_printf("%s", buf);
+  klog_printf(need_nl ? "%s\n" : "%s", buf);
 }
 
 #define LOG(...) plog(__VA_ARGS__)
@@ -107,9 +142,9 @@ static int raise_privileges(void) {
       LOG("authid 0x%016llx failed", (unsigned long long)cands[i]);
       continue;
     }
-    int fd = open(PUP_DEVICE, O_RDWR, 0);
+    int fd = open(g_cfg.pup_device, O_RDWR, 0);
     LOG("authid 0x%016llx -> open %s fd=%d errno=%d",
-        (unsigned long long)cands[i], PUP_DEVICE, fd, errno);
+        (unsigned long long)cands[i], g_cfg.pup_device, fd, errno);
     if (fd >= 0) { close(fd); return 0; }
   }
   kernel_set_ucred_authid(pid, orig);
@@ -261,6 +296,7 @@ static void *aligned_buf(size_t size) {
 typedef struct { int fd; } fd_ctx;
 typedef struct { uint8_t *p; size_t len; size_t pos; } mem_ctx;
 
+#if !KERNEL_ONLY
 static int cb_fd_read(void *c, uint8_t *buf, size_t len) {
   int fd = ((fd_ctx *)c)->fd;
   size_t got = 0;
@@ -271,6 +307,7 @@ static int cb_fd_read(void *c, uint8_t *buf, size_t len) {
   }
   return (int)got;
 }
+#endif
 
 static int cb_fd_write(void *c, const uint8_t *buf, size_t len) {
   int fd = ((fd_ctx *)c)->fd;
@@ -299,6 +336,7 @@ static int cb_mem_write(void *c, const uint8_t *buf, size_t len) {
   return 0;
 }
 
+#if !KERNEL_ONLY
 static int copy_fd(int in, int out, uint64_t len) {
   uint8_t buf[65536];
   fd_ctx oc = { out };
@@ -311,6 +349,7 @@ static int copy_fd(int in, int out, uint64_t len) {
   }
   return 0;
 }
+#endif
 
 /* ------------------------------------------------------------------ */
 /* Part 1: Decryption (/dev/pup_update0 -> <entry>.dec)                */
@@ -349,6 +388,7 @@ static ssize_t read_io(const dec_ctx *c, int mode, off_t rel,
   return got == len ? (ssize_t)got : -1;
 }
 
+#if !KERNEL_ONLY
 static ssize_t write_io(const dec_ctx *c, int mode, off_t rel,
                         const void *buf, size_t len) {
   off_t out_base = 0; /* output_base_offset is always 0 */
@@ -361,6 +401,7 @@ static ssize_t write_io(const dec_ctx *c, int mode, off_t rel,
   }
   return done == len ? (ssize_t)done : -1;
 }
+#endif
 
 static int verify_segment(const dec_ctx *c, uint16_t index,
                           const pup_segment *seg, int additional) {
@@ -398,6 +439,7 @@ static int verify_segments(const dec_ctx *c, const pup_segment *segs,
   return rc;
 }
 
+#if !KERNEL_ONLY
 static int decrypt_segment(const dec_ctx *c, uint16_t index,
                            const pup_segment *seg) {
   int rc = -1;
@@ -523,6 +565,7 @@ static int decrypt_segment_blocks(const dec_ctx *c, uint16_t index,
   uint64_t last = block_count > 0 ? block_count - 1 : 0;
   uint32_t mask = (seg->flags2 & 1u) ? 0x1ffu : 0xfu;
   int seeked = 0;
+  uint64_t block_errors = 0;
   rc = -1;
 
   for (uint64_t i = 0; i < block_count; i++) {
@@ -550,14 +593,16 @@ static int decrypt_segment_blocks(const dec_ctx *c, uint16_t index,
     if (read_io(c, mode, rel, blk_buf, read_size) != (ssize_t)read_size) {
       LOG("  Failed to read block %llu/%llu for segment #%u\n",
           (unsigned long long)i, (unsigned long long)block_count, index);
+      rc = -1;
       goto block_end;
     }
-    rc = encsrv_decrypt_segment_block(c->dev_fd, index, (uint16_t)i, blk_buf,
-                                      read_size, table_buf, table_len);
-    if (rc < 0) {
+    int dret = encsrv_decrypt_segment_block(c->dev_fd, index, (uint16_t)i,
+                                            blk_buf, read_size, table_buf,
+                                            table_len);
+    if (dret < 0) {
       LOG("  Failed to decrypt block %llu of segment #%u: %d (%s)\n",
-          (unsigned long long)i, index, rc, strerror(errno));
-      rc = 0; /* as in the reference: keep trying */
+          (unsigned long long)i, index, dret, strerror(errno));
+      block_errors++; /* keep trying the remaining blocks */
     }
     if (write_io(c, mode, rel, blk_buf, read_size) != (ssize_t)read_size) {
       LOG("  Failed to write block %llu of segment #%u\n",
@@ -568,7 +613,13 @@ static int decrypt_segment_blocks(const dec_ctx *c, uint16_t index,
     seeked = 1;
     remaining = remaining > read_size ? remaining - read_size : 0;
   }
-  rc = 0;
+  if (block_errors > 0) {
+    LOG("  Segment #%u: %llu of %llu blocks failed to decrypt\n", index,
+        (unsigned long long)block_errors, (unsigned long long)block_count);
+    rc = -1;
+  } else {
+    rc = 0;
+  }
 block_end:
   free(blk_buf);
 end:
@@ -662,10 +713,12 @@ end:
   free(header_data);
   return rc;
 }
+#endif /* !KERNEL_ONLY */
 
 /* ------------------------------------------------------------------ */
 /* Part 2: Extraction (.dec -> individual files)                       */
 /* ------------------------------------------------------------------ */
+#if !KERNEL_ONLY
 static const char *file_name_for_id(uint32_t id) {
   switch (id) {
     case 0x1:   return "eula.xml";
@@ -716,6 +769,7 @@ static const char *device_name_for_id(uint32_t id) {
     default:    return NULL;
   }
 }
+#endif /* !KERNEL_ONLY */
 
 static int mkdir_p(const char *path) {
   char tmp[1024];
@@ -733,6 +787,7 @@ static int mkdir_p(const char *path) {
   return 0;
 }
 
+#if !KERNEL_ONLY
 static int make_parent_dirs(char *path) {
   char *slash = strrchr(path, '/');
   if (!slash || slash == path) return 0;
@@ -896,6 +951,7 @@ end:
   free(blk_buf);
   free(table_buf);
   if (out >= 0) close(out);
+  if (rc != 0) unlink(out_path); /* do not leave a partial output file */
   return rc;
 }
 
@@ -907,6 +963,7 @@ static int extract_pup(const char *dec_path, const char *out_dir) {
   int *table_owner = NULL;
   char (*extracted)[1024] = NULL;
   int extracted_count = 0;
+  int ok_count = 0, fail_count = 0;
 
   if (fd < 0) {
     LOG("  Cannot open %s: %s\n", dec_path, strerror(errno));
@@ -988,15 +1045,19 @@ static int extract_pup(const char *dec_path, const char *out_dir) {
     LOG("  Extracting %s (%llu bytes)\n", rel,
         (unsigned long long)segs[i].uncompressed_size);
     if (extract_segment(fd, segs, count, i, full)) {
-      /* as in decrypt.c: log individual errors, keep extracting the rest */
+      /* log individual errors, keep extracting the rest */
       LOG("  Failed to extract %s (continuing)\n", rel);
-      rc = -1;
-    } else if (extracted && extracted_count < (int)count) {
-      snprintf(extracted[extracted_count], 1024, "%s", full);
-      extracted_count++;
+      fail_count++;
+    } else {
+      ok_count++;
+      if (extracted && extracted_count < (int)count) {
+        snprintf(extracted[extracted_count], 1024, "%s", full);
+        extracted_count++;
+      }
     }
   }
-  LOG("  Extraction complete: %s\n", out_dir);
+  LOG("  Extraction complete: %s (%d ok, %d failed)\n",
+      out_dir, ok_count, fail_count);
 
   /* SELF-Pass erst nach der kompletten Extraktion: so gehen keine
    * extrahierten Dateien verloren, falls ein SELF nicht entschlüsselbar ist.
@@ -1007,7 +1068,7 @@ static int extract_pup(const char *dec_path, const char *out_dir) {
       (void)self_try_decrypt_file(extracted[j], extracted[j]);
     }
   }
-  rc = 0;
+  rc = fail_count > 0 ? -1 : 0;
 end:
   free(extracted);
   free(table_owner);
@@ -1040,8 +1101,8 @@ static int process_entry(const bls_entry *entry) {
     return 0;
   }
 
-  snprintf(dec_path, sizeof(dec_path), "%s/%s.dec", DEC_DIR, name);
-  snprintf(out_dir, sizeof(out_dir), "%s/%s", OUTPUT_ROOT, name);
+  snprintf(dec_path, sizeof(dec_path), "%s/%s.dec", g_cfg.dec_dir, name);
+  snprintf(out_dir, sizeof(out_dir), "%s/%s", g_cfg.output_root, name);
 
   dec_ctx c;
   memset(&c, 0, sizeof(c));
@@ -1049,15 +1110,15 @@ static int process_entry(const bls_entry *entry) {
                 strcmp(name, "PROSPEROUPDATE1.PUP") == 0) ? 1 : 0;
   c.in_base = (off_t)entry->block_offset * 512;
 
-  c.in_fd = open(INPUT_PUP, O_RDONLY);
+  c.in_fd = open(g_cfg.input_pup, O_RDONLY);
   if (c.in_fd < 0) {
-    LOG("Failed to open %s: %s\n", INPUT_PUP, strerror(errno));
+    LOG("Failed to open %s: %s\n", g_cfg.input_pup, strerror(errno));
     return -1;
   }
-  c.dev_fd = open(PUP_DEVICE, O_RDWR);
+  c.dev_fd = open(g_cfg.pup_device, O_RDWR);
   if (c.dev_fd < 0) {
     LOG("Failed to open %s: %s (root privileges required)\n",
-        PUP_DEVICE, strerror(errno));
+        g_cfg.pup_device, strerror(errno));
     close(c.in_fd);
     return -1;
   }
@@ -1078,7 +1139,8 @@ static int process_entry(const bls_entry *entry) {
   close(c.in_fd);
 
   if (rc != 0) {
-    LOG("Decryption of '%s' failed\n", name);
+    LOG("Decryption of '%s' failed - removing incomplete %s\n", name, dec_path);
+    unlink(dec_path);
     return -1;
   }
 
@@ -1089,18 +1151,102 @@ static int process_entry(const bls_entry *entry) {
 #endif
   return rc;
 }
+#endif /* !KERNEL_ONLY */
 
-int main(void) {
+#if KERNEL_ONLY
+#include "kernel_only.h"
+#endif
+
+/* ------------------------------------------------------------------ */
+/* Command-line arguments                                              */
+/* ------------------------------------------------------------------ */
+static void print_usage(const char *prog) {
+  fprintf(stderr, "Usage: %s [options]\n", prog);
+  fprintf(stderr, "  -i <path>   Input PUP file (default: %s)\n", g_cfg.input_pup);
+#if KERNEL_ONLY
+  fprintf(stderr, "  -o <dir>    Output root directory (default: %s)\n",
+          g_cfg.kernel_out_dir);
+  fprintf(stderr, "\nKernel-only payload: extracts only kernel.bin (segment ID 5).\n");
+#else
+  fprintf(stderr, "  -o <dir>    Output root directory (default: %s)\n",
+          g_cfg.output_root);
+  fprintf(stderr, "\nFull payload: decrypts and unpacks all PUP entries.\n");
+#endif
+  fprintf(stderr, "  -d          Also print log messages to stderr (verbose)\n");
+  fprintf(stderr, "  -h          Show this help and exit\n");
+}
+
+static void trim_trailing_slashes(char *p) {
+  size_t len = strlen(p);
+  while (len > 1 && p[len - 1] == '/') p[--len] = '\0';
+}
+
+/* returns 0 = ok, 1 = help printed (exit 0), -1 = usage error (exit 2) */
+static int parse_args(int argc, char **argv) {
+  static char input_buf[1024], output_buf[1024];
+  for (int i = 1; i < argc; i++) {
+    const char *a = argv[i];
+    if (strcmp(a, "-h") == 0 || strcmp(a, "--help") == 0) {
+      print_usage(argv[0]);
+      return 1;
+    } else if (strcmp(a, "-d") == 0) {
+      g_cfg.verbose = 1;
+    } else if (strcmp(a, "-i") == 0 || strcmp(a, "-o") == 0) {
+      if (i + 1 >= argc) {
+        fprintf(stderr, "Option %s requires an argument\n", a);
+        print_usage(argv[0]);
+        return -1;
+      }
+      const char *val = argv[++i];
+      if (val[0] == '\0') {
+        fprintf(stderr, "Empty path for %s\n", a);
+        return -1;
+      }
+      if (strlen(val) >= sizeof(input_buf)) {
+        fprintf(stderr, "Path too long for %s\n", a);
+        return -1;
+      }
+      char *dst = (a[1] == 'i') ? input_buf : output_buf;
+      strcpy(dst, val);
+      trim_trailing_slashes(dst);
+      if (a[1] == 'i') {
+        g_cfg.input_pup = dst;
+      } else {
+#if KERNEL_ONLY
+        g_cfg.kernel_out_dir = dst;
+#else
+        g_cfg.output_root = dst;
+#endif
+      }
+    } else {
+      fprintf(stderr, "Unknown option: %s\n", a);
+      print_usage(argv[0]);
+      return -1;
+    }
+  }
+  return 0;
+}
+
+int main(int argc, char **argv) {
   int rc = 1;
   uint8_t *bls = NULL;
+  int pa = parse_args(argc, argv);
+  if (pa > 0) return 0;
+  if (pa < 0) return 2;
 
-  log_fd_usb  = open(LOG_PATH_USB,  O_WRONLY | O_CREAT | O_TRUNC, 0666);
-  log_fd_data = open(LOG_PATH_DATA, O_WRONLY | O_CREAT | O_TRUNC, 0666);
+  log_fd_usb  = open(g_cfg.log_path_usb,  O_WRONLY | O_CREAT | O_TRUNC, 0666);
+  log_fd_data = open(g_cfg.log_path_data, O_WRONLY | O_CREAT | O_TRUNC, 0666);
+#if KERNEL_ONLY
+  LOG("PS5 14.22 kernel.bin extract + decrypt (kernel-only payload)\n");
+  LOG("Input: %s\nOutput root: %s\n", g_cfg.input_pup, g_cfg.kernel_out_dir);
+#else
   LOG("PS5 14.22 PUP decrypt+unpack (single payload)\n");
+  LOG("Input: %s\nOutput root: %s\n", g_cfg.input_pup, g_cfg.output_root);
+#endif
 
   if (raise_privileges()) {
     LOG("No authid could open %s - kstuff-ng / root privileges required\n",
-        PUP_DEVICE);
+        g_cfg.pup_device);
     goto end;
   }
 
@@ -1109,9 +1255,9 @@ int main(void) {
     LOG("Out of memory\n");
     goto end;
   }
-  int in_fd = open(INPUT_PUP, O_RDONLY);
+  int in_fd = open(g_cfg.input_pup, O_RDONLY);
   if (in_fd < 0) {
-    LOG("Failed to open %s: %s\n", INPUT_PUP, strerror(errno));
+    LOG("Failed to open %s: %s\n", g_cfg.input_pup, strerror(errno));
     goto end;
   }
   if (read(in_fd, bls, BLS_HEADER_SIZE) != BLS_HEADER_SIZE) {
@@ -1133,11 +1279,13 @@ int main(void) {
   LOG("BLS header ok, %u entries\n", hdr->file_count);
 
   rc = 0;
+  uint32_t entries_ok = 0, entries_failed = 0;
   for (uint32_t i = 0; i < hdr->file_count; i++) {
     const bls_entry *entry = &hdr->entry_list[i];
-    int dev_fd = open(PUP_DEVICE, O_RDWR);
+    int dev_fd = open(g_cfg.pup_device, O_RDWR);
     if (dev_fd < 0) {
-      LOG("Failed to open %s: %s\n", PUP_DEVICE, strerror(errno));
+      LOG("Failed to open %s: %s\n", g_cfg.pup_device, strerror(errno));
+      entries_failed++;
       rc = 1;
       break;
     }
@@ -1145,13 +1293,27 @@ int main(void) {
     close(dev_fd);
     if (v != 0) {
       LOG("BLS header verification failed for entry %u: %d\n", i, v);
+      entries_failed++;
       rc = 1;
       break;
     }
-    if (process_entry(entry) != 0) rc = 1;
+#if KERNEL_ONLY
+    if (kernel_only_process_entry(entry) != 0) { entries_failed++; rc = 1; }
+    else entries_ok++;
+#else
+    if (process_entry(entry) != 0) { entries_failed++; rc = 1; }
+    else entries_ok++;
+#endif
   }
+#if KERNEL_ONLY
+  if (rc == 0 && !kernel_only_any_success) {
+    LOG("No kernel.bin was extracted from any PUP entry\n");
+    rc = 1;
+  }
+#endif
 
-  LOG("Finished (rc=%d)\n", rc);
+  LOG("Finished: %u entries ok, %u with errors (rc=%d)\n",
+      entries_ok, entries_failed, rc);
 end:
   free(bls);
   if (log_fd_usb >= 0) close(log_fd_usb);

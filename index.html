@@ -3,11 +3,11 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>PS5 14.22 PUP decrypt + unpack — single payload</title>
-<meta name="description" content="A single PS5 14.22 payload that decrypts a PUP on the console and unpacks it in the same process. No PC tool, no keys in the payload.">
+<title>PS5 14.22 PUP decrypt + unpack — full &amp; kernel-only payloads</title>
+<meta name="description" content="PS5 14.22 payloads that decrypt a PUP on the console and unpack it in the same process, plus a slim kernel-only payload for kernel.bin. No PC tool, no keys in the payload.">
 <meta name="theme-color" content="#070b16">
-<meta property="og:title" content="PS5 14.22 PUP decrypt + unpack — single payload">
-<meta property="og:description" content="Decrypt and unpack a PS5 14.22 PUP on the console itself: one ELF, USB output, no keys in the payload.">
+<meta property="og:title" content="PS5 14.22 PUP decrypt + unpack — full &amp; kernel-only payloads">
+<meta property="og:description" content="Decrypt and unpack a PS5 14.22 PUP on the console itself, or extract only kernel.bin with the kernel-only payload. No PC tool, no keys in the payload.">
 <meta property="og:type" content="website">
 <meta property="og:image" content="https://skydoy.github.io/ps5-1422-pup-decrypt-unpack/assets/social.png">
 <meta name="twitter:card" content="summary_large_image">
@@ -143,12 +143,12 @@
   <main id="top">
     <div class="hero">
       <img class="hero-banner" src="assets/banner.svg" alt="PS5 14.22 PUP — decrypt + unpack, single payload" width="1280" height="320">
-      <p class="lead">One payload for PlayStation 5 firmware <strong>14.22</strong> that decrypts a PUP on the console and unpacks it in the same process — no PC tool, no keys in the payload.</p>
+      <p class="lead">Two payloads for PlayStation 5 firmware <strong>14.22</strong>: the full payload decrypts a PUP and unpacks it in the same process, while the slim <strong>kernel-only</strong> payload extracts just <code>kernel.bin</code> and its SELF layer — no PC tool, no keys in the payload.</p>
       <div class="badges" aria-label="Highlights">
         <span class="badge"><b>firmware</b> 14.22</span>
-        <span class="badge pink"><b>payload</b> single ELF</span>
-        <span class="badge"><b>output</b> USB files</span>
-        <span class="badge pink"><b>license</b> GPL-3.0</span>
+        <span class="badge pink"><b>payloads</b> full + kernel-only</span>
+        <span class="badge pink"><b>output</b> USB files</span>
+        <span class="badge"><b>license</b> GPL-3.0</span>
       </div>
       <div class="cta">
         <a class="btn primary" href="https://github.com/skydoy/ps5-1422-pup-decrypt-unpack/releases/latest">Download latest release</a>
@@ -174,7 +174,7 @@
         <article class="card">
           <div class="num">03 · OUTPUT</div>
           <h3><span class="dot" style="background:var(--pink)"></span><span class="p">USB</span> ready</h3>
-          <p>Everything lands on the USB stick: <code>PS5UPDATE1.PUP.dec</code>, <code>pup_extracted/PS5UPDATE1.PUP/…</code> and a full <code>pup1422.log</code>.</p>
+          <p>Full payload: <code>PS5UPDATE1.PUP.dec</code>, <code>pup_extracted/PS5UPDATE1.PUP/…</code> and <code>pup1422.log</code>. Kernel-only payload: just <code>pup_kernel/PS5UPDATE1.PUP/kernel.bin.elf</code>.</p>
         </article>
       </div>
     </section>
@@ -186,8 +186,8 @@
         <ol class="steps">
           <li>Format a USB stick as <strong>exFAT</strong> or <strong>FAT32</strong> and copy the official <strong>14.22 PUP</strong> to its root as <code>safe.PS5UPDATE.PUP</code>. Verify the SHA-256 against Sony's <code>UpdateList.xml</code>.</li>
           <li>Get an initial entry point on 14.22 (WebKit exploit → ELF loader on TCP 9021, or etaHEN with kstuff-ng active).</li>
-          <li>Send <code>pup1422_decrypt_unpack.elf</code> with <code>make test PS5_HOST=&lt;ps5-ip&gt;</code> or <code>socat -t 0 -TCP:&lt;ps5-ip&gt;:9021 &lt; pup1422_decrypt_unpack.elf</code>.</li>
-          <li>Wait for <code>Finished (rc=0)</code> in <code>/mnt/usb0/pup1422.log</code>; the extracted files are in <code>/mnt/usb0/pup_extracted/</code>.</li>
+          <li>Send <code>pup1422_decrypt_unpack.elf</code> with <code>make test PS5_HOST=&lt;ps5-ip&gt;</code> or <code>socat -t 0 -TCP:&lt;ps5-ip&gt;:9021 &lt; pup1422_decrypt_unpack.elf</code>. For only <code>kernel.bin</code>, send <code>kernel1422_decrypt.elf</code> instead (<code>make test-kernel</code>).</li>
+          <li>Wait for <code>Finished (rc=0)</code> in <code>/mnt/usb0/pup1422.log</code>; full output is in <code>/mnt/usb0/pup_extracted/</code>, kernel-only output in <code>/mnt/usb0/pup_kernel/</code>.</li>
         </ol>
         <pre class="box wrapcode" aria-label="Build and send commands"><span class="c"># build with the PS5 payload SDK</span>
 wget https://github.com/ps5-payload-dev/sdk/releases/latest/download/ps5-payload-sdk.zip
@@ -196,12 +196,17 @@ export PS5_PAYLOAD_SDK=/opt/ps5-payload-sdk
 export PS5_HOST=<span class="k">192.168.0.21</span>
 export PS5_PORT=<span class="k">9021</span>
 
-<span class="c"># build the ELF, then send it to the loader</span>
+<span class="c"># build both ELFs, then send the full payload to the loader</span>
 make
 make test
 
-<span class="c"># or send it manually</span>
-socat -t 0 -TCP:$PS5_HOST:$PS5_PORT &lt; pup1422_decrypt_unpack.elf</pre>
+<span class="c"># kernel-only payload (only kernel.bin + kernel.bin.elf)</span>
+make kernel
+make test-kernel
+
+<span class="c"># or send manually</span>
+socat -t 0 -TCP:$PS5_HOST:$PS5_PORT &lt; pup1422_decrypt_unpack.elf
+socat -t 0 -TCP:$PS5_HOST:$PS5_PORT &lt; kernel1422_decrypt.elf</pre>
       </div>
     </section>
 
@@ -213,15 +218,20 @@ socat -t 0 -TCP:$PS5_HOST:$PS5_PORT &lt; pup1422_decrypt_unpack.elf</pre>
 ├── PS5UPDATE1.PUP.dec            <span class="c"># decrypted PUP (intermediate)</span>
 ├── PS5UPDATE2.PUP.dec            <span class="c"># only for a recovery PUP</span>
 ├── pup1422.log                   <span class="c"># full log (copy in /data too)</span>
-└── pup_extracted/
+├── pup_extracted/
+│   └── PS5UPDATE1.PUP/
+│       ├── 1_eula.xml
+│       ├── 5_kernel.bin
+│       ├── 5_kernel.bin.elf
+│       ├── 11_titania.bls
+│       ├── tables/…_for_….img
+│       ├── dev/515_ssd0.system_b
+│       ├── unknown/&lt;ID&gt;.img
+│       └── …
+└── pup_kernel/                   <span class="c"># kernel-only payload only</span>
     └── PS5UPDATE1.PUP/
-        ├── 1_eula.xml
-        ├── 5_kernel.bin
-        ├── 11_titania.bls
-        ├── tables/…_for_….img
-        ├── dev/515_ssd0.system_b
-        ├── unknown/&lt;ID&gt;.img
-        └── …</pre>
+        ├── kernel.bin
+        └── kernel.bin.elf</pre>
         <div>
           <table aria-label="Configuration defines">
             <thead><tr><th scope="col">Define</th><th scope="col">Default / meaning</th></tr></thead>
@@ -231,6 +241,7 @@ socat -t 0 -TCP:$PS5_HOST:$PS5_PORT &lt; pup1422_decrypt_unpack.elf</pre>
               <tr><td><code>DEC_DIR</code></td><td><code>/mnt/usb0</code> — intermediate <code>.dec</code></td></tr>
               <tr><td><code>PUP_DEVICE</code></td><td><code>/dev/pup_update0</code></td></tr>
               <tr><td><code>KEEP_DEC</code></td><td><code>1</code> — set <code>0</code> to delete the <code>.dec</code> after success</td></tr>
+              <tr><td><code>KERNEL_OUT_DIR</code></td><td><code>/mnt/usb0/pup_kernel</code> — kernel-only output directory</td></tr>
             </tbody>
           </table>
           <p class="subnote">All defines can be overridden at build time: <code>make CFLAGS="-Wall -Werror -g -DKEEP_DEC=0"</code>.</p>
@@ -247,7 +258,7 @@ socat -t 0 -TCP:$PS5_HOST:$PS5_PORT &lt; pup1422_decrypt_unpack.elf</pre>
         <li>Network PUPs (<code>file_header.flags &amp; 1</code>) are rejected.</li>
         <li>You need an entry point for 14.22 (WebKit exploit → ELF loader or etaHEN); the payload then raises its own privileges.</li>
         <li>The payload is for your own console and research only. No Sony binaries, keys or firmware files are in the repository.</li>
-        <li>Verify the ELF SHA-256 before use: <code>D8EEC2E2…EAB3F4</code> — full value in the README and <code>SHA256SUMS.txt</code>.</li>
+        <li>Verify the ELF SHA-256 before use: full payload <code>2D48E682…93F8A</code>, kernel-only payload <code>439F3C17…A0F900</code> — full values in the README and <code>SHA256SUMS.txt</code>.</li>
       </ul>
     </section>
 

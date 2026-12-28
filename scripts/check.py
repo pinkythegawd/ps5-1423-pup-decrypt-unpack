@@ -5,7 +5,7 @@ Checks:
   * required files and brand assets exist
   * every SVG asset is well-formed XML with a viewBox
   * local links / image references in README.md and index.html resolve
-  * SHA256SUMS.txt matches the files on disk and the ELF hash in README.md
+  * SHA256SUMS.txt matches the files on disk and the ELF hashes in README.md
 """
 from __future__ import annotations
 
@@ -38,7 +38,9 @@ REQUIRED = [
     "Makefile",
     "pup_tool.c",
     "inflate.h",
+    "kernel_only.h",
     "pup1422_decrypt_unpack.elf",
+    "kernel1422_decrypt.elf",
     "pup1422_tool_komplett.zip",
     "SHA256SUMS.txt",
     "index.html",
@@ -107,10 +109,12 @@ if sums_file.is_file():
         if path.is_file():
             check(sha256(path) == digest, f"SHA256SUMS.txt: hash mismatch for {rel}")
 
-elf = ROOT / "pup1422_decrypt_unpack.elf"
-if elf.is_file():
-    digest = sha256(elf).upper()
-    check(digest in readme.upper(), f"README.md does not contain the current ELF SHA-256 ({digest})")
+for elf_name in ("pup1422_decrypt_unpack.elf", "kernel1422_decrypt.elf"):
+    elf = ROOT / elf_name
+    if elf.is_file():
+        digest = sha256(elf).upper()
+        check(digest in readme.upper(),
+              f"README.md does not contain the current {elf_name} SHA-256 ({digest})")
 
 if errors:
     print("FAIL")

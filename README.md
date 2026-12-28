@@ -10,9 +10,18 @@
 **By KernelKatio88 & team**
 ([KernelKatio88](https://github.com/Kernelkatio88) · skydoy · OVERDRIVE)
 
-A single payload for PlayStation 5 firmware **14.22** that **decrypts a PUP,
-unpacks it and decrypts the embedded SELF files directly in the same process**
-– no separate PC tool, no keys in the payload.
+A single source tree for PlayStation 5 firmware **14.22** with **two payloads**:
+
+- **`pup1422_decrypt_unpack.elf`** – decrypts a PUP, unpacks all components and
+  decrypts the embedded SELF files directly in the same process (full payload).
+- **`kernel1422_decrypt.elf`** – slim **kernel-only payload**
+  (`-DKERNEL_ONLY=1`): decrypts only the `kernel.bin` segment (ID 5) straight
+  from the PUP and decrypts its SELF layer to `kernel.bin.elf` – no `.dec`
+  intermediate file, no other PUP components. See
+  [Kernel-only payload](#kernel-only-payload).
+
+The full payload follows the same three steps as the combined reference tools,
+with no separate PC tool and no keys in the payload:
 
 1. **Decrypt** – like
    [zecoxao/ps5-pup-decrypt](https://github.com/zecoxao/ps5-pup-decrypt):
@@ -32,6 +41,7 @@ unpacks it and decrypts the embedded SELF files directly in the same process**
 ## Contents
 
 - [On-console flow](#on-console-flow)
+- [Kernel-only payload](#kernel-only-payload)
 - [SELF decryption](#self-decryption)
 - [Preparation](#preparation)
 - [Build & send](#build--send)
@@ -75,6 +85,53 @@ Downloads: **[Releases](https://github.com/skydoy/ps5-1422-pup-decrypt-unpack/re
   opens (candidates see the code; on an etaHEN test console
   `0x4801000000000013` worked). An additionally running kstuff-ng does not
   hurt.
+
+## Kernel-only payload
+
+`kernel1422_decrypt.elf` is built from the same `pup_tool.c` with
+`-DKERNEL_ONLY=1` (`kernel_only.h`, `make kernel`). It is meant for extracting
+only the kernel of the 14.22 PUP without writing the multi-GB `.dec` file or
+every other component:
+
+1. Reads and verifies the BLS header exactly like the full payload
+   (`encsrv_verify_blsheader`).
+2. Decrypts the inner PUP header via `/dev/pup_update0` and verifies the
+   `0xE0000000` / `0xF0000000` segments (`encsrv_verify_segment`).
+3. Locates the non-table segment with **ID 5 (`kernel.bin`)** – a block table
+   that happens to carry the same ID is skipped via `flags & 1`, and BLS
+   entries without ID 5 are skipped (the payload only fails if no entry
+   provides `kernel.bin`).
+4. Decrypts and inflates **only that segment in a fused pass** (no `.dec`
+   intermediate): handles stored, zlib, and block-based segments, including
+   raw blocks, compressed/uncompressed block tables, `flags2` masks `0xf` /
+   `0x1ff`, and compressed tables (`flags & 8`).
+5. Verifies the extracted file size against the PUP segment table and removes
+   a partial `kernel.bin` on error.
+6. Runs the same SELF pass as the full payload (kernel self-pager, see
+   [SELF decryption](#self-decryption)) and checks the result starts with the
+   ELF magic before reporting success. If `kernel.bin` is not a SELF, the
+   extracted file is kept and no `.elf` is written.
+
+Output tree (no `PS5UPDATE*.PUP.dec` file is created):
+
+```
+/mnt/usb0/pup_kernel/PS5UPDATE1.PUP/
+  ├── kernel.bin       # decrypted PUP segment (SELF, encrypted segments)
+  └── kernel.bin.elf   # SELF-decrypted normal ELF
+/mnt/usb0/pup1422.log  # same log (also /data/pup1422.log + klog)
+```
+
+Send it the same way as the full payload, e.g.
+`socat -t 0 -TCP:<PS5-IP>:9021 < kernel1422_decrypt.elf` or
+`make test-kernel PS5_HOST=<PS5-IP>`. It needs the same entry point /
+privileges (`etaHEN`/`elfldr` with kernel patches, `/dev/pup_update0` and the
+14.22 self-pager table).
+
+**Test status:** The kernel-only flow is verified against synthetic PUP
+fixtures on the host (all plain/zlib/block/table layouts above, table-ID
+collision, multi-entry BLS skipping, non-SELF handling, and missing-ELF
+detection) and builds with `-Wall -Werror` against the PS5 payload SDK. A run
+on real PS5 14.22 hardware is still pending.
 
 ## SELF decryption
 
@@ -135,12 +192,23 @@ export PS5_PAYLOAD_SDK=/opt/ps5-payload-sdk
 export PS5_HOST=<PS5-IP>    # e.g. 192.168.0.21
 export PS5_PORT=9021        # elfldr / etaHEN
 
-make        # pup1422_decrypt_unpack.elf
-make test   # or: socat -t 0 -TCP:$PS5_IP:9021 < pup1422_decrypt_unpack.elf
+make             # builds pup1422_decrypt_unpack.elf + kernel1422_decrypt.elf
+make kernel      # builds only kernel1422_decrypt.elf (kernel-only payload)
+
+make test          # send full payload
+# or: socat -t 0 -TCP:$PS5_HOST:$PS5_PORT < pup1422_decrypt_unpack.elf
+
+make test-kernel   # send kernel-only payload
+# or: socat -t 0 -TCP:$PS5_HOST:$PS5_PORT < kernel1422_decrypt.elf
 ```
 
-The prebuilt ELF is included in the repo as `pup1422_decrypt_unpack.elf`
-(built with LLVM 21 + ps5-payload-sdk v0.50, `-Wall -Werror`, no warnings).
+Both prebuilt ELFs are included in the repo:
+
+- `pup1422_decrypt_unpack.elf` (full payload)
+- `kernel1422_decrypt.elf` (kernel-only payload)
+
+Both are built with LLVM 21 + ps5-payload-sdk v0.50, `-Wall -Werror`, no
+warnings.
 
 The Makefile defaults are `PS5_HOST=ps5` and `PS5_PORT=9021`; override them as
 shown above or pass them on the command line (`make test PS5_HOST=192.168.0.21`).
@@ -165,6 +233,20 @@ shown above or pass them on the command line (`make test PS5_HOST=192.168.0.21`)
 `KEEP_DEC 0` in `pup_tool.c` deletes the `.dec` file after a successful
 extraction (default is `KEEP_DEC 1`, i.e. the `.dec` is kept).
 
+With `kernel1422_decrypt.elf` (kernel-only payload) only these files are
+created:
+
+```
+/mnt/usb0/pup_kernel/PS5UPDATE1.PUP/
+  ├── kernel.bin                      # decrypted PUP segment (still SELF)
+  └── kernel.bin.elf                  # SELF-decrypted -> normal ELF (new)
+/mnt/usb0/pup_kernel/PS5UPDATE2.PUP/  # only for a recovery PUP
+/mnt/usb0/pup1422.log                 # full log (also /data/pup1422.log)
+```
+
+No `PS5UPDATE*.PUP.dec` intermediate and no other extracted components are
+written in kernel-only mode.
+
 ## Configuration
 
 All paths and flags are `#ifndef`-guarded and can be overridden at build time:
@@ -172,7 +254,9 @@ All paths and flags are `#ifndef`-guarded and can be overridden at build time:
 | Define | Default | Meaning |
 |---|---|---|
 | `INPUT_PUP` | `/mnt/usb0/safe.PS5UPDATE.PUP` | input PUP on the USB stick |
-| `OUTPUT_ROOT` | `/mnt/usb0/pup_extracted` | extraction directory |
+| `OUTPUT_ROOT` | `/mnt/usb0/pup_extracted` | extraction directory (full payload) |
+| `KERNEL_OUT_DIR` | `/mnt/usb0/pup_kernel` | output directory (kernel-only payload): `<entry>/kernel.bin` + `.elf` |
+| `KERNEL_ONLY` | `0` | `1` = kernel-only mode (set automatically by `make kernel` / `kernel1422_decrypt.elf`) |
 | `LOG_PATH_USB` | `/mnt/usb0/pup1422.log` | log on the USB stick |
 | `LOG_PATH_DATA` | `/data/pup1422.log` | copy of the log on internal storage |
 | `PUP_DEVICE` | `/dev/pup_update0` | decryption oracle device |
@@ -185,15 +269,41 @@ Example:
 
 ```bash
 make CFLAGS="-Wall -Werror -g -DKEEP_DEC=0"
+# kernel-only with a custom output directory (KERNEL_ONLY=1 is appended):
+make kernel CFLAGS='-Wall -Werror -g -DKERNEL_OUT_DIR=\"/mnt/usb0/my_kernel\"'
 ```
+
+### Command-line options (runtime)
+
+Both payloads also accept optional arguments; without arguments the
+compile-time defaults from the table above are used:
+
+| Option | Meaning |
+|---|---|
+| `-i <path>` | input PUP file (default: `INPUT_PUP`) |
+| `-o <dir>` | output directory (default: `OUTPUT_ROOT`; for the kernel-only payload `KERNEL_OUT_DIR`) |
+| `-d` | also print all log messages to `stderr` (verbose) |
+| `-h`, `--help` | print usage and exit (exit code 0) |
+
+Unknown options or a missing value print the usage and exit with code 2.
+
+```bash
+./pup1422_decrypt_unpack.elf -i /mnt/usb0/safe.PS5UPDATE.PUP -o /mnt/usb0/out -d
+```
+
+`make test` / `elfldr` start the ELF without arguments, so the defaults apply
+there. `KERNEL_ONLY`, `KEEP_DEC` and `DECRYPT_SELF` remain compile-time switches.
 
 ## Verification
 
-The prebuilt ELF in this repository is:
+The prebuilt ELFs in this repository are:
 
 ```
 pup1422_decrypt_unpack.elf
-SHA-256  2D48E682A2EAF3C9A236EE66C9454F8D82A89045F563B860824650E6D5F93F8A
+SHA-256  C70E16820A948C95EA44325686C5ADEF7549887F546B82AF7B5F8C65ABA42DB4
+
+kernel1422_decrypt.elf
+SHA-256  5633AD90694297CEF159D56F32FD97E3A843546F77335020297B8491D37165DA
 ```
 
 `SHA256SUMS.txt` lists the checksums of the release files. Verify a download
@@ -206,6 +316,23 @@ sha256sum -c SHA256SUMS.txt
 CI builds the sources in this repository with `-Wall -Werror` using the latest
 [ps5-payload-sdk](https://github.com/ps5-payload-dev/sdk) on every push, so the
 build instructions above are checked continuously.
+
+### PC-side tests (Windows, MSVC)
+
+The `tests/` folder contains host-side harnesses with a small POSIX shim:
+
+- `tests/test_inflate.c` – `inflate.h` against a `.zlib` + expected `.out` pair
+- `tests/test_extract.c` – `extract_pup()` on an existing `.dec` file
+- `tests/test_decrypt.c` – mock `/dev/pup_update0` oracle (XOR `0x5A`) for the
+  full decrypt + extract pipeline
+- `tests/gen_mock_pup.py` – generates the synthetic PUP fixture (plain, zlib,
+  block tables, device IDs, duplicate IDs, holes)
+
+```bat
+compile_test.bat                  rem builds both PS5 ELFs (native clang or WSL + make)
+compile_test_extract.bat          rem builds tests\bin\*.exe with MSVC
+python tests\run_mock_test.py     rem end-to-end mock test, byte-exact compare
+```
 
 ## Troubleshooting
 

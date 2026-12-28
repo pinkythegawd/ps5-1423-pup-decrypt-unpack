@@ -1,10 +1,12 @@
-# PS5 14.22 PUP decrypt + unpack (single payload)
+# PS5 14.22 PUP decrypt + unpack (single payload), incl. kernel-only mode
 #
 #   export PS5_PAYLOAD_SDK=/opt/ps5-payload-sdk
 #   export PS5_HOST=<IP of your PS5>
 #   export PS5_PORT=9021
-#   make            # build pup1422_decrypt_unpack.elf
-#   make test       # send to the ELF loader (elfldr/etaHEN)
+#   make            # build pup1422_decrypt_unpack.elf + kernel1422_decrypt.elf
+#   make kernel     # build only kernel1422_decrypt.elf (kernel.bin only)
+#   make test       # send the full payload to elfldr/etaHEN
+#   make test-kernel # send the kernel-only payload to elfldr/etaHEN
 #
 # SDK: https://github.com/ps5-payload-dev/sdk
 
@@ -17,17 +19,27 @@ else
     $(error PS5_PAYLOAD_SDK is undefined)
 endif
 
-ELF     := pup1422_decrypt_unpack.elf
-SRCS    := pup_tool.c
-CFLAGS  := -Wall -Werror -g
+ELF           := pup1422_decrypt_unpack.elf
+KERNEL_ELF    := kernel1422_decrypt.elf
+SRCS          := pup_tool.c
+CFLAGS        := -Wall -Werror -g
+KERNEL_CFLAGS := $(CFLAGS) -DKERNEL_ONLY=1
 
-all: $(ELF)
+all: $(ELF) $(KERNEL_ELF)
 
 $(ELF): $(SRCS) inflate.h self_decrypt.h
 	$(CC) $(CFLAGS) -o $@ $(SRCS)
 
+$(KERNEL_ELF): $(SRCS) inflate.h self_decrypt.h kernel_only.h
+	$(CC) $(KERNEL_CFLAGS) -o $@ $(SRCS)
+
+kernel: $(KERNEL_ELF)
+
 clean:
-	rm -f $(ELF)
+	rm -f $(ELF) $(KERNEL_ELF)
 
 test: $(ELF)
 	$(PS5_DEPLOY) -h $(PS5_HOST) -p $(PS5_PORT) $(ELF)
+
+test-kernel: $(KERNEL_ELF)
+	$(PS5_DEPLOY) -h $(PS5_HOST) -p $(PS5_PORT) $(KERNEL_ELF)

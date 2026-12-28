@@ -34,10 +34,12 @@ jobs:
           export PS5_PAYLOAD_SDK=/opt/ps5-payload-sdk
           make clean
           make
-          ls -l pup1422_decrypt_unpack.elf
-      - name: Upload build artifact
+          ls -l pup1422_decrypt_unpack.elf kernel1422_decrypt.elf
+      - name: Upload build artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: pup1422_decrypt_unpack-elf
-          path: pup1422_decrypt_unpack.elf
+          name: ps5-1422-pup-payloads
+          path: |
+            pup1422_decrypt_unpack.elf
+            kernel1422_decrypt.elf
           if-no-files-found: error

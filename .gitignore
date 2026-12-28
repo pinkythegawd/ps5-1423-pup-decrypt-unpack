@@ -4,3 +4,6 @@
 *.pdb
 *.suo
 .vs/
+tests/bin/
+tests/mock/
+tests/__pycache__/
