@@ -218,6 +218,48 @@ Vollständige exFAT-Kataloge: [`catalogs/`](catalogs/). Relevante Module:
 (Syscall-Stubs) für die 14.22-ROP-Kette — gleiche FW-Familie, kein
 13.60-Ersatz nötig.
 
+## libkernel_web & System-Bibliotheken entschlüsselt (28.12.2026, abends)
+
+Zehn weitere SELFs aus den System-Images wurden über ftpsrv (Kernel-Self-Pager)
+bezogen — Verifikation über den `libSceAcm`-Anker (SHA-256 identisch mit dem
+früheren Download) und ELF-Magic:
+
+| ELF | Größe | SHA-256 |
+|---|---:|---|
+| **`libkernel_web.elf`** | 561.436 | `1cb0e2fe96e768b5de28c4906bbb19306acee4fec9d37b5c866c549b5553ffd4` |
+| `libkernel.elf` | 563.832 | `251f222ec29d6b8a8f1bae1251b98144692d0e76fbe2ce98addbecf95ad32e54` |
+| `libkernel_sys.elf` | 592.636 | `1da580354f0622cc2c1c342937fb9e6df3c1bd38805ebad25090e992daa4045c` |
+| `libSceNet.elf` | 324.688 | `4b3426970709c5c75168c18241bd67cd607fb453cc569c4ffb5ad2fc0085721d` |
+| `libSceNetCtl.elf` | 96.788 | `d858a643aafa6c7b074d9f3a78948117ffd8f7c2844ce605b73b6dfedb9e5ad1` |
+| `libSceLibcInternal.elf` | 2.084.064 | `5c5915ad5cd76e2f2d08d157aacb12cd601441d8924555cefae6fbd375c95d55` |
+| `libSceZlib.elf` | 67.908 | `e58d9f310daea210ad920e24d54b7f6bbc3ba94a862e760c034f4ae603bce354` |
+| `libSceNKWebKitRequirements.elf` | 2.845.188 | `75b1e1e8557ae5e9f932d2a680f8d6815338408ed06615296b912d6d851b4f86` |
+| `libSceNKWebCdlgInjectedBundle.elf` | 70.916 | `e848e780140f0966b6303114faa99057fdbf32e1b71e21e3b7a4bc25f6598b6a` |
+| `libSceAcm.elf` | 104.996 | `e9c470241f51d0a56cef4b6477e58ee105decc0f381a866e7536abe1e3b4c9d5` |
+
+### lk_*-Offsets gegen die echte 14.22-Binär verifiziert
+
+| Offset | Galberik 14.22 | Verifikation in `libkernel_web.elf` |
+|---|---|---|
+| `lk_errno` | `0xF890` | ✅ echter `__error`-Stub: `push rbp; mov rbp,rsp; mov rcx,[rip+0x5CAA5]; test rcx,rcx; …` |
+| `lk_notify` | `0x49A0` | ✅ echter Funktionsprolog: `push rbp; mov rbp,rsp; push r15; push r14; push r12; push rbx; …` |
+| Delta `notify − errno` | `-0xAEF0` | ✅ die ROP-Arithmetik (`errno_got` → `+delta` → notify) ist damit strukturell bestätigt |
+
+### Syscall-Stubs (14.22, aus der echten Binär)
+
+Stub-Muster: `mov rax, nr` (`48 c7 c0 imm32`) · `mov r10, rcx` (`49 89 ca`) ·
+`syscall` · `jb → __error` · `ret`.
+
+**331 eindeutige Syscall-Nummern** (Nummernkreis 1–733) mit RVAs —
+vollständige Tabelle: [`catalogs/lk_syscalls_1422.json`](catalogs/lk_syscalls_1422.json).
+Auszug: open 5 @ `0x1BED0` · close 6 @ `0x1C500` · getpid 20 @ `0x1BA50` ·
+mmap 73 @ `0x1BDD0` · mlock 133 @ `0x1D970` · mprotect 203 @ `0x1C6A0` ·
+getrandom 588 @ `0x1B170`.
+
+→ Die ROP-Kette (Stufe „Native/ROP") verfügt damit über **echte
+14.22-lk-Werte** statt der Tabellenwerte aus Galberik — inklusive
+`lk_errno`/`lk_notify`-Bestätigung und vollständiger Syscall-Nummer/RVA-Tabelle.
+
 ## Referenzen im Repo
 
 - [`README.md`](README.md) – PUP-Decrypt + Unpack, CLI, Hardware-Tests.
