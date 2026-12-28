@@ -16,9 +16,9 @@ A single source tree for PlayStation 5 firmware **14.22** with **two payloads**:
   decrypts the embedded SELF files directly in the same process (full payload).
 - **`kernel1422_decrypt.elf`** – slim **kernel-only payload**
   (`-DKERNEL_ONLY=1`): decrypts only the `kernel.bin` segment (ID 5) straight
-  from the PUP and decrypts its SELF layer to `kernel.bin.elf` – no `.dec`
-  intermediate file, no other PUP components. See
-  [Kernel-only payload](#kernel-only-payload).
+  from the PUP – no `.dec` intermediate file, no other PUP components. If the
+  extracted file is a SELF, the SELF pass writes `kernel.bin.elf` (on 14.22
+  `kernel.bin` is not a SELF – see [Kernel-only payload](#kernel-only-payload)).
 
 The full payload follows the same three steps as the combined reference tools,
 with no separate PC tool and no keys in the payload:
@@ -31,12 +31,16 @@ with no separate PC tool and no keys in the payload:
    [zecoxao/ps5-pup-unpacker](https://github.com/zecoxao/ps5-pup-unpacker):
    zlib segments, block tables and ID-based filenames. Own streaming inflate
    (`inflate.h`, RFC 1950/1951), because the SDK does not export zlib.
-3. **SELF decrypt** – the extracted firmware files are SELF files (ELF structure
-   in plaintext, segment data AES-encrypted with hardware-bound keys). The
-   payload maps every SELF segment through the **kernel self-pager** (`pagertab`
-   swap, same method as idlesauce/ps5-self-pager, EchoStretch/ps5-app-dumper and
+3. **SELF decrypt** – extracted files that start with the SELF magic
+   (`0xEEF51454` PS5 / `0x1D3D154F` PS4; in the 14.22 hardware run this was
+   `updatemode.self`) are SELF files (ELF structure in plaintext, segment data
+   AES-encrypted with hardware-bound keys). The payload maps every SELF segment
+   through the **kernel self-pager** (`pagertab` swap, same method as
+   idlesauce/ps5-self-pager, EchoStretch/ps5-app-dumper and
    ps5-payload-dev/ftpsrv) and writes the plaintext ELF next to it as
-   `<file>.elf`. The keys never leave the security processor.
+   `<file>.elf`. The keys never leave the security processor. Not every
+   extracted file is a SELF (`kernel.bin` on 14.22 is not – see
+   [Limitations](#limitations)).
 
 ## Contents
 
@@ -116,8 +120,8 @@ Output tree (no `PS5UPDATE*.PUP.dec` file is created):
 
 ```
 /mnt/usb0/pup_kernel/PS5UPDATE1.PUP/
-  ├── kernel.bin       # decrypted PUP segment (SELF, encrypted segments)
-  └── kernel.bin.elf   # SELF-decrypted normal ELF
+  ├── kernel.bin       # decrypted PUP segment (14.22: still opaque, not a SELF)
+  └── kernel.bin.elf   # only if kernel.bin is a SELF (SELF-decrypted normal ELF)
 /mnt/usb0/pup1422.log  # same log (also /data/pup1422.log + klog)
 ```
 
@@ -127,19 +131,34 @@ Send it the same way as the full payload, e.g.
 privileges (`etaHEN`/`elfldr` with kernel patches, `/dev/pup_update0` and the
 14.22 self-pager table).
 
-**Test status:** The kernel-only flow is verified against synthetic PUP
-fixtures on the host (all plain/zlib/block/table layouts above, table-ID
-collision, multi-entry BLS skipping, non-SELF handling, and missing-ELF
-detection) and builds with `-Wall -Werror` against the PS5 payload SDK. A run
-on real PS5 14.22 hardware is still pending.
+**Test status (28.12.2026):** The kernel-only flow was verified on a **real
+PS5 14.22** with the 14.22 PUP: `authid 0x4801000000000013` opened
+`/dev/pup_update0`, BLS header ok (2 entries), `kernel.bin` found as segment
+#16 (`flags=0x00507806`, stored, block-based, 32.699.392 bytes),
+block-decrypted via `0xC0284406` and its size matched the PUP segment table.
+`kernel.bin` is **not a SELF** (first 4 bytes `0x98BD6337`) – it was kept and no
+`.elf` was written, exactly as designed; `PS5UPDATE2.PUP` has no ID 5 and was
+skipped (`Finished: 2 entries ok, 0 with errors (rc=0)`). The host-side tests
+(plain/zlib/block/table layouts, table-ID collision, multi-entry BLS skipping,
+non-SELF handling, missing-ELF detection) and the `-Wall -Werror` SDK build pass
+as before.
+
+The extracted `kernel.bin` is still opaque: whole-file entropy 8.00 bit/byte
+(all 499 64-KiB chunks), no ELF/SELF/SLB2 magic, no readable strings – the
+kernel image has a second encryption layer that the `/dev/pup_update0` PUP
+oracle does not remove (same finding as the public 14.10 research: no plaintext
+kernel image after PUP-layer decryption). The first 4 bytes `0x98BD6337` are
+ciphertext, not a format magic.
 
 ## SELF decryption
 
-After the PUP layer, the individual files (`kernel.bin`, `updatemode.self`,
-`*_sec_ldr_*.bin`, …) are **SELF** (Signed ELF): ELF header and program headers
-are plaintext, but the segment data is AES-encrypted with keys held by the
-console's security processor. They cannot be decrypted on a PC without those
-keys – but the console's kernel can do it for us:
+Some of the extracted files are **SELF** (Signed ELF): ELF header and program
+headers are plaintext, but the segment data is AES-encrypted with keys held by
+the console's security processor. In the 14.22 hardware run only
+`updatemode.self` carried the SELF magic; `kernel.bin` (opaque, see
+[Kernel-only payload](#kernel-only-payload)) and `*_sec_ldr_*.bin` are not
+SELF. SELF files cannot be decrypted on a PC without those keys – but the
+console's kernel can do it for us:
 
 1. In the kernel's `pagertab` array, `pagertab[2]` (`OBJT_VNODE`) normally
    points to `vnodepagerops`. For the duration of one `mmap()` call it is
@@ -161,7 +180,7 @@ The pager table address is firmware-specific (`KERNEL_ADDRESS_DATA_BASE + offset
 | Firmware | Offset | Verification |
 |---|---|---|
 | 13.60 | `0xE03910` | verified in the 13.60 kernel dump: `pagertab` @ `0xffffffff81cd3910`, `DATA_BASE` = `0xffffffff80ed0000`; `[5] == [8]`, `[7] = selfpagerops` |
-| 14.00, 14.10, 14.20, **14.22**, 14.23 | `0xE13E00` | derived from the 14.22 kernel dump: `pagertab` @ `0xffffffff81d03e00`, `DATA_BASE` = `0xffffffff80ef0000`; identical to the table in `ps5-payload-dev/ftpsrv` |
+| 14.00, 14.10, 14.20, **14.22**, 14.23 | `0xE13E00` | derived from the 14.22 kernel dump (`pagertab` @ `0xffffffff81d03e00`, `DATA_BASE` = `0xffffffff80ef0000`, identical to `ps5-payload-dev/ftpsrv`); **confirmed on real 14.22 hardware (28.12.2026):** `DATA_BASE + 0xE13E00` → `vnode=0xffffffffdc896400`, `self=0xffffffffdc88da50`; `updatemode.self` → `2_updatemode.self.elf` (11.776.836 bytes) |
 | other firmwares | see `g_self_pager_tabs[]` in `self_decrypt.h` (from ftpsrv / ps5-app-dumper) |
 
 Notes:
@@ -220,8 +239,9 @@ shown above or pass them on the command line (`make test PS5_HOST=192.168.0.21`)
 /mnt/usb0/PS5UPDATE2.PUP.dec            # only for a recovery PUP
 /mnt/usb0/pup_extracted/PS5UPDATE1.PUP/ # extracted individual files
   ├── 1_eula.xml
-  ├── 5_kernel.bin                      # SELF (encrypted segments, original)
-  ├── 5_kernel.bin.elf                  # SELF decrypted -> normal ELF (new)
+  ├── 2_updatemode.self                 # SELF (original, still encrypted)
+  ├── 2_updatemode.self.elf             # SELF decrypted -> normal ELF (new)
+  ├── 5_kernel.bin                      # PUP segment #16 (14.22: still opaque, not a SELF)
   ├── 11_titania.bls
   ├── tables/…_for_….img
   ├── dev/515_ssd0.system_b
@@ -238,11 +258,14 @@ created:
 
 ```
 /mnt/usb0/pup_kernel/PS5UPDATE1.PUP/
-  ├── kernel.bin                      # decrypted PUP segment (still SELF)
-  └── kernel.bin.elf                  # SELF-decrypted -> normal ELF (new)
-/mnt/usb0/pup_kernel/PS5UPDATE2.PUP/  # only for a recovery PUP
+  ├── kernel.bin                      # decrypted PUP segment #16 (14.22: still opaque, not a SELF)
+  └── kernel.bin.elf                  # only if kernel.bin is a SELF (14.22: not created)
 /mnt/usb0/pup1422.log                 # full log (also /data/pup1422.log)
 ```
+
+`PS5UPDATE2.PUP` (recovery) has no segment ID 5 and is skipped with
+`kernel.bin (segment ID 5) not found ... (skipping)` – no directory is created
+for it (as in the 14.22 hardware run).
 
 No `PS5UPDATE*.PUP.dec` intermediate and no other extracted components are
 written in kernel-only mode.
@@ -317,6 +340,29 @@ CI builds the sources in this repository with `-Wall -Werror` using the latest
 [ps5-payload-sdk](https://github.com/ps5-payload-dev/sdk) on every push, so the
 build instructions above are checked continuously.
 
+### Hardware test (PS5 14.22, 28.12.2026)
+
+Both payloads were sent to a real PS5 on firmware **14.22** via etaHEN/elfldr
+(TCP 9021) and finished with exit code 0:
+
+- **Full payload** (`pup1422_decrypt_unpack.elf`): `authid 0x4801000000000013`
+  opened `/dev/pup_update0` (`fd=9`); BLS header ok (2 entries).
+  - `PS5UPDATE1.PUP`: 33 segments verified and decrypted; **32 files extracted,
+    0 failed** (incl. `5_kernel.bin` 32.699.392 B, `22_font.zip`,
+    `11_titania.bls`, `dev/515_ssd0.system_b` 479.789.056 B,
+    `dev/516_ssd0.system_ex_b` 1.211.760.640 B).
+  - `PS5UPDATE2.PUP` (recovery): 11 segments; **10 files extracted, 0 failed**
+    (incl. `dev/519_ssd0.preinst` 146.735.104 B).
+  - SELF pass: `2_updatemode.self` (both entries) → `2_updatemode.self.elf`
+    (11.776.836 bytes; ELF64 x86-64, OSABI FreeBSD, `e_type 0xFE00`, entry
+    `0x400080`; decrypted code and updater strings such as
+    `[SceUpdater] …` / `/dev/pup_update0`). Only `updatemode.self` carried the
+    SELF magic – `kernel.bin` and the other files did not.
+  - `Finished: 2 entries ok, 0 with errors (rc=0)`
+- **Kernel-only payload** (`kernel1422_decrypt.elf`): segment #16 (ID 5)
+  block-decrypted, `kernel.bin` 32.699.392 bytes written (no `.dec`), non-SELF
+  → no `.elf`; `Finished: 2 entries ok, 0 with errors (rc=0)`.
+
 ### PC-side tests (Windows, MSVC)
 
 The `tests/` folder contains host-side harnesses with a small POSIX shim:
@@ -384,14 +430,22 @@ Palette: cyan `#21d9f3`, pink `#ff2d91`, background `#070b16`, text `#eaf3ff`.
   Why no EKPFS from the kernel: the PS5 kernel only holds SBL key handles
   (`tweakId`/`dataId`) – the actual keys stay in the security processor
   (see [`SELF_DECRYPTION.md`](SELF_DECRYPTION.md), section „Die System-Images …“).
-- SELF files (`kernel.bin`, `updatemode.self`, `*_sec_ldr_*.bin`, …) are
-  decrypted on the console via the kernel self-pager (`<file>.elf`). The keys
-  stay in the security processor and cannot be extracted; therefore SELF
-  decryption only works on a console of the matching firmware family. The
-  pagertab offsets are known for 1.00–14.23 (13.60 and 14.22 verified here);
-  for newer firmwares (e.g. 14.40/14.42) the offset is not known yet.
+- Only files that actually carry the SELF magic are decrypted on the console via
+  the kernel self-pager (`<file>.elf`) – in the 14.22 hardware run this was
+  `updatemode.self`. The keys stay in the security processor and cannot be
+  extracted; therefore SELF decryption only works on a console of the matching
+  firmware family. The pagertab offsets are known for 1.00–14.23 (13.60 from the
+  kernel dump; 14.22 confirmed on real hardware on 28.12.2026); for newer
+  firmwares (e.g. 14.40/14.42) the offset is not known yet.
 - SELF decryption needs kernel R/W to work (the payload gets it from the ELF
   loader / etaHEN); the payload's `ucred` rights are raised inside the process.
+- `kernel.bin` (segment ID 5) remains **opaque** even after PUP-layer decryption
+  on a matching 14.22 console: whole-file entropy 8.00 bit/byte (all 64-KiB
+  chunks), no ELF/SELF/SLB2 magic, no readable strings – a second encryption
+  layer that `/dev/pup_update0` does not remove (first 4 bytes `0x98BD6337`,
+  ciphertext, not a format magic). Same finding as the public 14.10 research
+  (“no plaintext kernel image” after PUP decryption). The plaintext kernel
+  comes only from a live kernel dump / kernel R/W, not from the PUP.
 - Not every file inside the PUP is a SELF: the exFAT images (`ssd0.system_b`,
   `ssd0.system_ex_b`, `ssd0.preinst`) and firmware blobs for the co-processors
   (`titania.bls`, `eap_kbl.bin`, `emc_salina_*.bls`, `wlanbt.bin`, …) use

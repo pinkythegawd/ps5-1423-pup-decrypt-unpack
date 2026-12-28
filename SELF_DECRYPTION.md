@@ -1,26 +1,33 @@
 # Was es zum vollständigen Entschlüsseln eines PS5-PUPs braucht
 
-Stand: 25.12.2026 · Beantwortet die Frage: „Was ist verschlüsselt, was
+Stand: 28.12.2026 · Beantwortet die Frage: „Was ist verschlüsselt, was
 braucht man jeweils, und wie kommen wir da hin?“
+
+**Hardware-Test 28.12.2026 (PS5 14.22, PUP 14.22):** Voll-Payload und
+Kernel-only-Payload sind auf echter 14.22-Hardware durchgelaufen (`rc=0`):
+Schicht 1+2 für beide BLS-Einträge (32 bzw. 10 Dateien, 0 Fehler), Schicht 3
+für `2_updatemode.self` (→ `.elf`, 11.776.836 Bytes, Pager-Tabelle
+`DATA_BASE + 0xE13E00`). Details: [`README.md`](README.md#hardware-test-ps5-1422-28122026).
 
 ## Überblick: die Schichten
 
 ```
 PS5UPDATE.PUP (BLS2-Container, Magic "SLB2" 0x32424C53)
 │
-├─ Schicht 1: PUP-Container  →  /dev/pup_update0 (ioctl-Oracle)         ✅ implementiert
+├─ Schicht 1: PUP-Container  →  /dev/pup_update0 (ioctl-Oracle)         ✅ implementiert, 14.22 getestet
 │     BLS-Header (0x400 B) → innerer PUP (Magic 0xEEF51454)
 │     → Segmenttabelle (Flags/Offset/compressed/uncompressed)
 │
-└─ Schicht 2: PUP-Entpacken  →  eigener Streaming-Inflate (RFC 1950/1951) ✅ implementiert
+└─ Schicht 2: PUP-Entpacken  →  eigener Streaming-Inflate (RFC 1950/1951) ✅ implementiert, 14.22 getestet
       Segment-ID → Dateiname (PUP.cpp): eula.xml, kernel.bin, titania.bls,
       updatemode.self, *_sec_ldr_*.bin, dev/ssd0.system_b, …
       zlib-Segmente (flags & 8), Blocktabellen (flags & 0x800)
 │
-├─ Schicht 3: SELF-Container  →  Kernel-Self-Pager (pagertab-Swap)       ✅ NEU implementiert
+├─ Schicht 3: SELF-Container  →  Kernel-Self-Pager (pagertab-Swap)       ✅ implementiert, 14.22 getestet
 │     Magic 0xEEF51454 (PS5) / 0x1D3D154F (PS4)
 │     ELF-Header + Program-Header im Klartext, Segmentdaten AES-verschlüsselt
-│     → <datei>.elf
+│     → <datei>.elf (14.22-Lauf: nur updatemode.self hatte SELF-Magic;
+│       kernel.bin und *_sec_ldr_*.bin nicht)
 │
 ├─ Schicht 4: exFAT-System-Images (ssd0.system_b, ssd0.system_ex_b,    ⚠ vom PUP-Oracle abhängig
 │              ssd0.preinst)                                             (kein PFS/EKPFS!)
@@ -110,7 +117,7 @@ von dort gemappt und danach gelöscht.
 | 12.00–12.70 | `0xDF2860` | ftpsrv / ps5-app-dumper |
 | 13.00–13.20 | `0xE038D0` | ftpsrv / ps5-app-dumper |
 | **13.60** | **`0xE03910`** | **aus 13.60-Kernel-Dump verifiziert:** `pagertab` @ `0xffffffff81cd3910`, `DATA_BASE` = `0xffffffff80ed0000`; 12 gültige Einträge, `[5] == [8]`, `[7] = selfpagerops` |
-| **14.00–14.23 (inkl. 14.22)** | **`0xE13E00`** | **aus 14.22-Kernel-Dump abgeleitet:** `pagertab` @ `0xffffffff81d03e00`, `DATA_BASE` = `0xffffffff80ef0000`; identisch mit `ps5-payload-dev/ftpsrv` (`src/self-prospero.c`) |
+| **14.00–14.23 (inkl. 14.22)** | **`0xE13E00`** | **aus 14.22-Kernel-Dump abgeleitet:** `pagertab` @ `0xffffffff81d03e00`, `DATA_BASE` = `0xffffffff80ef0000`; identisch mit `ps5-payload-dev/ftpsrv` (`src/self-prospero.c`). **Auf echter 14.22-Hardware bestätigt (28.12.2026):** `DATA_BASE + 0xE13E00` → `vnode=0xffffffffdc896400`, `self=0xffffffffdc88da50`; `updatemode.self` → `2_updatemode.self.elf` (11.776.836 Bytes) |
 
 **Wie der 14.22-Offset gefunden wurde:** In beiden Kernel-ELFs wurde nach einem
 Array aus 12 Zeigern gesucht, bei dem jeder Eintrag auf eine `pagerops`-Struktur
@@ -121,6 +128,18 @@ In jedem Kernel gab es exakt einen Treffer – 13.60 bei `DATA_BASE + 0xE03910`,
 
 ## Was trotzdem nicht geht / offen ist
 
+- **`kernel.bin` (Segment 16, ID 5) bleibt nach der PUP-Layer-Entschlüsselung
+  opak.** 14.22-Hardware-Test (28.12.2026): 32.699.392 Bytes, Entropie
+  8,00 bit/Byte in allen 64-KiB-Blöcken, 0 Treffer für ELF-/SELF-/SLB2-Magic,
+  keine lesbaren Strings, 0,39 % Null-Bytes (Random-Erwartung). Die ersten
+  4 Bytes `0x98BD6337` sind Chiffrat, kein Format-Magic. Der Kernel hat also
+  eine **zweite Verschlüsselungsschicht**, die `/dev/pup_update0` nicht
+  entfernt (gleicher Befund wie in der öffentlichen 14.10-Forschung: „no
+  plaintext kernel image“ nach PUP-Decrypt). Der Klartext-Kernel kommt nur aus
+  einem Live-Kernel-Dump / Kernel-R/W, nicht aus dem PUP.
+- **Nur `updatemode.self` war im 14.22-Lauf ein SELF.** `kernel.bin`,
+  `*_sec_ldr_*.bin` usw. tragen nicht das SELF-Magic `0xEEF51454`; der
+  SELF-Pass überspringt sie korrekt (kein `.elf`).
 - **Schlüssel bleiben in der Hardware.** Ein PC kann die SELF-Dateien nicht ohne
   Konsole entschlüsseln. Die Konsole braucht die Schlüssel der jeweiligen
   Firmware-Familie – ein 14.22-PUP lässt sich daher nur auf einer Konsole im
