@@ -157,6 +157,28 @@
       <p class="subnote">By KernelKatio88 &amp; team · KernelKatio88 · skydoy · OVERDRIVE</p>
     </div>
 
+    <section id="update-1228" aria-labelledby="update-1228-h">
+      <h2 id="update-1228-h">Update · 28.12.2026 — WebKit decrypted</h2>
+      <p class="section-sub">The 14.22 WebKit stack is decrypted and verified — on real hardware, keys never left the console.</p>
+      <div class="cards">
+        <article class="card">
+          <div class="num">01 · DECRYPTED</div>
+          <h3><span class="dot" style="background:var(--cyan)"></span><span class="c">4 WebKit</span> / system ELFs</h3>
+          <p><code>libSceNKWebKit.elf</code> (60,177,688 B), <code>libSceNKWeb.elf</code>, <code>libScePosixForWebKit.elf</code>, <code>libSceAcm.elf</code> — decrypted on the console via the kernel self-pager (ftpsrv, FTP 2121), verified byte-by-byte against the SELF files from the PUP image.</p>
+        </article>
+        <article class="card">
+          <div class="num">02 · INVENTORY</div>
+          <h3><span class="dot" style="background:#9d7cd2"></span><span class="c">Full PUP</span> unpack + tables</h3>
+          <p>Both PUP entries complete, incl. all block tables (<code>28_for_513.img</code>, <code>30_for_515.img</code>, <code>32_for_516.img</code>, <code>10_for_519.img</code>, …) and <code>unknown/263.img</code>, plus catalogs of both exFAT system images (771 + 2,482 files).</p>
+        </article>
+        <article class="card">
+          <div class="num">03 · CHAIN</div>
+          <h3><span class="dot" style="background:var(--pink)"></span><span class="c">Offsets</span> verified</h3>
+          <p>86,562 function starts from <code>.eh_frame_hdr</code>, full ROP gadget scan, 14.22 chain offsets byte-verified (<code>pop rdi; ret</code> @ <code>0x288B2</code>, pivot @ <code>0x2AB5C5E</code>). Docs: <a href="https://github.com/skydoy/ps5-1422-pup-decrypt-unpack/blob/main/JAILLBREAK_CHAIN.md">JAILLBREAK_CHAIN.md</a> · <a href="https://github.com/skydoy/ps5-1422-pup-decrypt-unpack/tree/main/catalogs">catalogs/</a></p>
+        </article>
+      </div>
+    </section>
+
     <section id="how" aria-labelledby="how-h">
       <h2 id="how-h">What it does</h2>
       <p class="section-sub">The two jobs of the PUP toolchain — decrypt and unpack — combined in one ELF that runs on the console.</p>
