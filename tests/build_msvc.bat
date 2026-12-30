@@ -1,11 +1,13 @@
 @echo off
 rem ---------------------------------------------------------------------------
+rem modified for 14.23 by MikePinku (pinkythegawd)
 rem Build the PC-side test harnesses with MSVC (no PS5 SDK required).
 rem   tests\bin\pup_tool_test.exe   - full payload, shimmed (CLI / logging)
 rem   tests\bin\pup_tool_kernel.exe - KERNEL_ONLY=1 variant
 rem   tests\bin\test_extract.exe    - extract_pup() on a .dec file
 rem   tests\bin\test_decrypt.exe    - mock /dev/pup_update0 oracle end-to-end
 rem   tests\bin\test_inflate.exe    - inflate.h against a .zlib + .out pair
+rem   tests\bin\test_pager_table.exe - SELF pager offset table lookup
 rem
 rem Usage: tests\build_msvc.bat
 rem Needs: "Build Tools for Visual Studio" (C++ workload) or cl.exe in PATH.
@@ -61,6 +63,9 @@ cl %COMMON% /c "%TEST_DIR%test_decrypt.c" /Fo:test_decrypt.obj || exit /b 1
 echo === tests: test_inflate.c ===
 cl /nologo /W3 /O2 /D_CRT_SECURE_NO_WARNINGS /D_CRT_NONSTDC_NO_DEPRECATE /I "%PROJ_DIR%" /c "%TEST_DIR%test_inflate.c" /Fo:test_inflate.obj || exit /b 1
 
+echo === tests: test_pager_table.c ===
+cl /nologo /W3 /O2 /D_CRT_SECURE_NO_WARNINGS /D_CRT_NONSTDC_NO_DEPRECATE /I "%PROJ_DIR%" /I "%SHIM_DIR%" /c "%TEST_DIR%test_pager_table.c" /Fo:test_pager_table.obj || exit /b 1
+
 echo === tests: shim.c ===
 cl /nologo /W3 /O2 /D_CRT_SECURE_NO_WARNINGS /D_CRT_NONSTDC_NO_DEPRECATE /I "%SHIM_DIR%" /c "%SHIM_DIR%\shim.c" /Fo:shim.obj || exit /b 1
 
@@ -70,5 +75,6 @@ link /nologo /OUT:pup_tool_kernel.exe pup_tool_kernel.obj shim.obj || exit /b 1
 link /nologo /OUT:test_extract.exe test_extract.obj shim.obj || exit /b 1
 link /nologo /OUT:test_decrypt.exe test_decrypt.obj shim.obj || exit /b 1
 link /nologo /OUT:test_inflate.exe test_inflate.obj || exit /b 1
+link /nologo /OUT:test_pager_table.exe test_pager_table.obj || exit /b 1
 
 echo === BUILD OK: %OUT% ===

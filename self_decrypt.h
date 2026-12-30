@@ -2,6 +2,9 @@
  * self_decrypt.h – entschlüsselt SELF-Dateien ("Signed ELF") mit dem
  * Kernel-Self-Pager der PS5.
  *
+ * modified for 14.23 by MikePinku (pinkythegawd)
+ * Based on the original payload work by KernelKatio88, skydoy and OVERDRIVE.
+ *
  * Nach dem PUP-Layer (Entschlüsselung über /dev/pup_update0) liegen die
  * einzelnen Firmware-Dateien als SELF vor: ELF-Struktur im Klartext, aber die
  * Segmentdaten sind AES-verschlüsselt. Die Schlüssel bleiben im
@@ -29,10 +32,13 @@
  *                                   pagertab @ 0xffffffff81cd3910,
  *                                   DATA_BASE = 0xffffffff80ed0000;
  *                                   [5] == [8], [7] = selfpagerops)
- *   14.22: DATA_BASE + 0xE13E00   (aus dem 14.22-Kernel-Dump abgeleitet:
+ *   14.23: DATA_BASE + 0xE13E00   (UNVERIFIED on real 14.23 hardware!
+ *                                   Candidate inherited from upstream:
+ *                                   offset for the 0x1400–0x1423 family,
+ *                                   derived from an earlier kernel dump:
  *                                   pagertab @ 0xffffffff81d03e00,
  *                                   DATA_BASE = 0xffffffff80ef0000;
- *                                   identisch mit ftpsrv für 0x1400–0x1423)
+ *                                   identical to ftpsrv for 0x1400–0x1423)
  */
 #ifndef SELF_DECRYPT_H
 #define SELF_DECRYPT_H
@@ -57,7 +63,7 @@
 #endif
 
 #ifndef SELF_TMP_PATH
-#define SELF_TMP_PATH        "/data/pup1422_self_tmp.self"
+#define SELF_TMP_PATH        "/data/pup1423_self_tmp.self"
 #endif
 
 /* SELF-Header (0x20 Bytes) und Eintrag (0x20 Bytes) */
@@ -147,8 +153,22 @@ static const self_pager_tab_t g_self_pager_tabs[] = {
   { 0x1300, 0xE038D0 }, { 0x1320, 0xE038D0 },
   { 0x1340, 0xE03910 }, { 0x1342, 0xE03910 }, { 0x1360, 0xE03910 },
   { 0x1400, 0xE13E00 }, { 0x1410, 0xE13E00 }, { 0x1420, 0xE13E00 },
-  { 0x1422, 0xE13E00 }, { 0x1423, 0xE13E00 },
+  /* Compatibility entry preserved from upstream. */
+  { 0x1422, 0xE13E00 },
+  /* Candidate entry for 14.23; UNVERIFIED on real 14.23 hardware. */
+  { 0x1423, 0xE13E00 },
 };
+
+/* Exact-match pager table lookup (no range fallback). Returns 0 if the
+ * firmware is unknown. The 14.23 mapping is UNVERIFIED on real hardware. */
+static inline uint32_t self_pager_offset_for_fw(uint32_t fw) {
+  for (size_t i = 0; i < sizeof(g_self_pager_tabs) / sizeof(g_self_pager_tabs[0]); i++) {
+    if (g_self_pager_tabs[i].fw == fw) {
+      return g_self_pager_tabs[i].offset;
+    }
+  }
+  return 0;
+}
 
 #ifdef __PROSPERO__
 
@@ -169,13 +189,7 @@ static int self_pager_init(void) {
   }
   g_self_pager_init_done = 1;
   fw = (uint32_t)(kernel_get_fw_version() >> 16);
-
-  for (size_t i = 0; i < sizeof(g_self_pager_tabs) / sizeof(g_self_pager_tabs[0]); i++) {
-    if (g_self_pager_tabs[i].fw == fw) {
-      off = g_self_pager_tabs[i].offset;
-      break;
-    }
-  }
+  off = self_pager_offset_for_fw(fw);
   if (off == 0) {
     LOG("  SELF: Firmware 0x%04x kennt keinen Pager-Tabellen-Offset – SELF-Entschlüsselung nicht möglich\n",
         fw);
@@ -464,7 +478,7 @@ cleanup:
 
 #else /* Host (Tests): SELF-Entschlüsselung nur auf der PS5 möglich */
 
-static int self_try_decrypt_file(const char *path, const char *rel) {
+static inline int self_try_decrypt_file(const char *path, const char *rel) {
   (void)path;
   (void)rel;
   return 0;
