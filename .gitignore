@@ -1,9 +1,24 @@
+# modified for 14.23 by MikePinku (pinkythegawd)
+
+# Build outputs, payloads and artifacts (never commit)
 *.o
 *.obj
 *.exe
 *.pdb
+*.elf
+*.dec
+*.PUP
+*.pup
+*.log
+*.zip
 *.suo
+
+# IDE / tool state
 .vs/
+
+# Test build and fixture outputs
 tests/bin/
 tests/mock/
+__pycache__/
 tests/__pycache__/
+scripts/__pycache__/
