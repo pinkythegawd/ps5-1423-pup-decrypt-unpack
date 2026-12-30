@@ -71,7 +71,9 @@ int ioctl(int fd, unsigned long req, ...) {
   return -1;
 }
 
+#ifndef _PID_T_
 typedef int pid_t;
+#endif
 int getpid(void) { return _getpid(); }
 
 uint64_t kernel_get_ucred_authid(pid_t pid) { (void)pid; return 0; }

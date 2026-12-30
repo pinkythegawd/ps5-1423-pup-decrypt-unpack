@@ -7,7 +7,9 @@
 #define _SSIZE_T_DEFINED
 typedef intptr_t ssize_t;
 #endif
+#ifndef _PID_T_
 typedef int pid_t;
+#endif
 int fsync(int fd);
 int getpid(void);
 extern int (*mock_ioctl_hook)(int fd, unsigned long req, void *arg);
