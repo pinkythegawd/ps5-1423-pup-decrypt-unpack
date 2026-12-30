@@ -1,10 +1,12 @@
+# modified for 14.23 by MikePinku (pinkythegawd)
+# Based on the original payload work by KernelKatio88, skydoy and OVERDRIVE.
 import os, struct, zlib, random, sys, shutil
 
 d = sys.argv[1]
 run = os.path.join(d, 'run')
 shutil.rmtree(run, ignore_errors=True)
 os.makedirs(run)
-random.seed(1422)
+random.seed(1423)
 
 SEG = 32
 HDR = 0x20
@@ -26,7 +28,7 @@ def xr(b):
     return bytes(x ^ KEY for x in b)
 
 # 0: plain uncompressed eula.xml
-data0 = b'<eula>PS5 14.22</eula>\n' * 40
+data0 = b'<eula>PS5 14.23</eula>\n' * 40
 seg(0x1 << 20, data0)
 
 # 1: zlib-compressed kernel.bin (padded to 16)

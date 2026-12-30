@@ -2,6 +2,9 @@
  * Minimal streaming RFC 1950 (zlib) / RFC 1951 (deflate) decompressor.
  * Self-contained: no zlib/libSceZlib dependency, works with the ps5-payload-dev SDK.
  *
+ * modified for 14.23 by MikePinku (pinkythegawd)
+ * Based on the original payload work by KernelKatio88, skydoy and OVERDRIVE.
+ *
  * Stops as soon as out_len bytes have been produced (same behaviour as the
  * zstr/zlib stream used by ps5-pup-unpacker: CopyStream reads exactly N bytes).
  *

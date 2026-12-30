@@ -1,3 +1,6 @@
+/* modified for 14.23 by MikePinku (pinkythegawd)
+ * Based on the original payload work by KernelKatio88, skydoy and OVERDRIVE.
+ */
 #include <stdio.h>
 #include <stdlib.h>
 #include <stdint.h>

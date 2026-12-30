@@ -1,10 +1,13 @@
-# PS5 14.22 PUP decrypt + unpack (single payload), incl. kernel-only mode
+# PS5 14.23 PUP decrypt + unpack (single payload), incl. kernel-only mode
+#
+# modified for 14.23 by MikePinku (pinkythegawd)
+# Based on the original payload work by KernelKatio88, skydoy and OVERDRIVE.
 #
 #   export PS5_PAYLOAD_SDK=/opt/ps5-payload-sdk
 #   export PS5_HOST=<IP of your PS5>
 #   export PS5_PORT=9021
-#   make            # build pup1422_decrypt_unpack.elf + kernel1422_decrypt.elf
-#   make kernel     # build only kernel1422_decrypt.elf (kernel.bin only)
+#   make            # build pup1423_decrypt_unpack.elf + kernel1423_decrypt.elf
+#   make kernel     # build only kernel1423_decrypt.elf (kernel.bin only)
 #   make test       # send the full payload to elfldr/etaHEN
 #   make test-kernel # send the kernel-only payload to elfldr/etaHEN
 #
@@ -19,8 +22,8 @@ else
     $(error PS5_PAYLOAD_SDK is undefined)
 endif
 
-ELF           := pup1422_decrypt_unpack.elf
-KERNEL_ELF    := kernel1422_decrypt.elf
+ELF           := pup1423_decrypt_unpack.elf
+KERNEL_ELF    := kernel1423_decrypt.elf
 SRCS          := pup_tool.c
 CFLAGS        := -Wall -Werror -g
 KERNEL_CFLAGS := $(CFLAGS) -DKERNEL_ONLY=1

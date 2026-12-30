@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# modified for 14.23 by MikePinku (pinkythegawd)
 """End-to-end mock test for the decrypt + extract pipeline on the PC.
 
 1. gen_mock_pup.py mock       -> creates mock/run/safe.PS5UPDATE.PUP (XOR mock
@@ -7,7 +8,7 @@
 3. compare .dec and extracted files byte for byte with the expected data
 
 Usage: python tests/run_mock_test.py [--keep]
-Needs: tests/bin/test_decrypt.exe (build with tests/build_msvc.bat)
+Needs: tests/bin/test_decrypt.exe (build with tests/build_msvc.bat or clang)
 """
 from __future__ import annotations
 

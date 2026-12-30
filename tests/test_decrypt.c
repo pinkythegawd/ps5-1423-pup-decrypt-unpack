@@ -1,12 +1,15 @@
 /* End-to-end test of the decrypt half with a mock /dev/pup_update0 oracle.
  * Mock "encryption": XOR 0x5A. The generator pre-XORs every region the real
  * ioctl would decrypt, so a correct run must reproduce the plaintext .dec.
+ *
+ * modified for 14.23 by MikePinku (pinkythegawd)
+ * Based on the original payload work by KernelKatio88, skydoy and OVERDRIVE.
  */
 #define INPUT_PUP   "safe.PS5UPDATE.PUP"
 #define OUTPUT_ROOT "pup_extracted"
 #define DEC_DIR     "."
-#define LOG_PATH_USB  "pup1422.log"
-#define LOG_PATH_DATA "pup1422_data.log"
+#define LOG_PATH_USB  "pup1423.log"
+#define LOG_PATH_DATA "pup1423_data.log"
 #define PUP_DEVICE  "pup_update0.mock"
 
 #define main pup_tool_main

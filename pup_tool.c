@@ -1,5 +1,8 @@
 /*
- * PS5 14.22: PUP decrypt + unpack in one payload.
+ * PS5 14.23: PUP decrypt + unpack in one payload.
+ *
+ * modified for 14.23 by MikePinku (pinkythegawd)
+ * Based on the original payload work by KernelKatio88, skydoy and OVERDRIVE.
  *
  * Combines the /dev/pup_update0 ioctl decryption oracle from
  * zecoxao/ps5-pup-decrypt with the extraction logic from
@@ -50,10 +53,10 @@
 #define OUTPUT_ROOT     "/mnt/usb0/pup_extracted"
 #endif
 #ifndef LOG_PATH_USB
-#define LOG_PATH_USB    "/mnt/usb0/pup1422.log"
+#define LOG_PATH_USB    "/mnt/usb0/pup1423.log"
 #endif
 #ifndef LOG_PATH_DATA
-#define LOG_PATH_DATA   "/data/pup1422.log"
+#define LOG_PATH_DATA   "/data/pup1423.log"
 #endif
 #ifndef PUP_DEVICE
 #define PUP_DEVICE      "/dev/pup_update0"
@@ -1161,6 +1164,7 @@ static int process_entry(const bls_entry *entry) {
 /* Command-line arguments                                              */
 /* ------------------------------------------------------------------ */
 static void print_usage(const char *prog) {
+  fprintf(stderr, "PS5 14.23 PUP decrypt/unpack payload\n");
   fprintf(stderr, "Usage: %s [options]\n", prog);
   fprintf(stderr, "  -i <path>   Input PUP file (default: %s)\n", g_cfg.input_pup);
 #if KERNEL_ONLY
@@ -1237,10 +1241,10 @@ int main(int argc, char **argv) {
   log_fd_usb  = open(g_cfg.log_path_usb,  O_WRONLY | O_CREAT | O_TRUNC, 0666);
   log_fd_data = open(g_cfg.log_path_data, O_WRONLY | O_CREAT | O_TRUNC, 0666);
 #if KERNEL_ONLY
-  LOG("PS5 14.22 kernel.bin extract + decrypt (kernel-only payload)\n");
+  LOG("PS5 14.23 kernel.bin extract + decrypt (kernel-only payload)\n");
   LOG("Input: %s\nOutput root: %s\n", g_cfg.input_pup, g_cfg.kernel_out_dir);
 #else
-  LOG("PS5 14.22 PUP decrypt+unpack (single payload)\n");
+  LOG("PS5 14.23 PUP decrypt+unpack (single payload)\n");
   LOG("Input: %s\nOutput root: %s\n", g_cfg.input_pup, g_cfg.output_root);
 #endif
 

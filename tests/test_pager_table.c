@@ -4,7 +4,7 @@
  * modified for 14.23 by MikePinku (pinkythegawd)
  *
  * Verifies that the 14.23 firmware word maps to the candidate offset, that
- * the compatibility entry is preserved, and that lookup is exact-match only.
+ * every table entry remains resolvable, and that lookup is exact-match only.
  */
 #include <stdint.h>
 #include <stdio.h>
@@ -23,10 +23,16 @@ static void expect_offset(uint32_t fw, uint32_t want) {
 }
 
 int main(void) {
+  const size_t count = sizeof(g_self_pager_tabs) / sizeof(g_self_pager_tabs[0]);
+
+  /* Every entry in the table must resolve to its own offset. */
+  for (size_t i = 0; i < count; i++) {
+    expect_offset(g_self_pager_tabs[i].fw, g_self_pager_tabs[i].offset);
+  }
+
   /* 14.23 candidate entry and the rest of the 0x1400-0x1423 family. */
   expect_offset(0x1400u, 0xE13E00u);
   expect_offset(0x1420u, 0xE13E00u);
-  expect_offset(0x1422u, 0xE13E00u); /* compatibility entry preserved */
   expect_offset(0x1423u, 0xE13E00u); /* UNVERIFIED on real 14.23 hardware */
   expect_offset(0x1360u, 0xE03910u);
 
@@ -41,8 +47,7 @@ int main(void) {
     fprintf(stderr, "FAIL: %d pager lookup case(s) failed\n", failures);
     return 1;
   }
-  printf("OK: pager lookup (0x1422 -> 0x%X, 0x1423 -> 0x%X; exact match only)\n",
-         (unsigned)self_pager_offset_for_fw(0x1422u),
+  printf("OK: pager lookup (0x1423 -> 0x%X; exact match only)\n",
          (unsigned)self_pager_offset_for_fw(0x1423u));
   return 0;
 }

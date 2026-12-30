@@ -1,8 +1,9 @@
+# modified for 14.23 by MikePinku (pinkythegawd)
 name: verify
 
 on:
   push:
-    branches: [main]
+    branches: [fw-14.23]
   pull_request:
 
 permissions:
@@ -10,18 +11,18 @@ permissions:
 
 jobs:
   docs:
-    name: docs and assets
+    name: docs and consistency
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.x"
-      - name: Check files, links, SVG assets and checksums
+      - name: Check docs, version strings, tracked artifacts and checksums
         run: python3 scripts/check.py
 
   build:
-    name: build payload (ps5-payload-sdk)
+    name: build payloads (ps5-payload-sdk)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -34,12 +35,12 @@ jobs:
           export PS5_PAYLOAD_SDK=/opt/ps5-payload-sdk
           make clean
           make
-          ls -l pup1422_decrypt_unpack.elf kernel1422_decrypt.elf
+          ls -l pup1423_decrypt_unpack.elf kernel1423_decrypt.elf
       - name: Upload build artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: ps5-1422-pup-payloads
+          name: ps5-1423-pup-payloads
           path: |
-            pup1422_decrypt_unpack.elf
-            kernel1422_decrypt.elf
+            pup1423_decrypt_unpack.elf
+            kernel1423_decrypt.elf
           if-no-files-found: error
