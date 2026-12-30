@@ -3,7 +3,8 @@
 """Repository consistency checks (run locally and in CI).
 
 Checks:
-  * required source, test and documentation files exist
+  * required source, test, documentation and banner assets exist
+  * banner SVG/PNG assets are valid
   * README local links and required sections are present
   * legacy firmware references are gone (documented exceptions only)
   * no build artifacts are tracked and .gitignore covers them
@@ -17,6 +18,7 @@ import hashlib
 import re
 import subprocess
 import sys
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -58,6 +60,8 @@ REQUIRED = [
     "kernel_only.h",
     "compile_test.bat",
     "compile_test_extract.bat",
+    "assets/banner.svg",
+    "assets/banner.png",
     "scripts/check.py",
     "tests/build_msvc.bat",
     "tests/gen_mock_pup.py",
@@ -76,6 +80,24 @@ REQUIRED = [
 
 for rel in REQUIRED:
     check((ROOT / rel).is_file(), f"missing required file: {rel}")
+
+# Banner assets: well-formed SVG with a viewBox, and a real PNG header.
+banner_svg = ROOT / "assets/banner.svg"
+if banner_svg.is_file():
+    try:
+        svg_root = ET.parse(banner_svg).getroot()
+        check(
+            svg_root.tag.endswith("svg") and "viewBox" in svg_root.attrib,
+            "assets/banner.svg: expected an <svg> root with a viewBox",
+        )
+    except ET.ParseError as exc:
+        check(False, f"assets/banner.svg: malformed XML: {exc}")
+banner_png = ROOT / "assets/banner.png"
+if banner_png.is_file():
+    check(
+        banner_png.read_bytes()[:8] == b"\x89PNG\r\n\x1a\n",
+        "assets/banner.png: not a PNG file",
+    )
 
 # README local links (ignore anchors and external URLs).
 readme = (ROOT / "README.md").read_text(encoding="utf-8")

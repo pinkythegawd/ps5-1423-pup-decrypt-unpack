@@ -1,3 +1,5 @@
+![PS5 14.23 — PUP Decrypt + Unpack](assets/banner.svg)
+
 ![firmware 14.23](https://img.shields.io/badge/firmware-14.23-21d9f3?style=for-the-badge&labelColor=070b16)
 ![hardware test not performed](https://img.shields.io/badge/hardware%20test-not%20performed-ff2d91?style=for-the-badge&labelColor=070b16)
 
